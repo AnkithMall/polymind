@@ -54,6 +54,7 @@ class WebFetchSkill(Skill):
             validated = self.validate_params(**kwargs)
             url = validated["url"]
             timeout = validated.get("timeout", 15) or 15
+            ctx.check_network()
 
             if not url.startswith(("http://", "https://")):
                 return SkillResult(success=False, error="Only HTTP/HTTPS URLs are allowed")

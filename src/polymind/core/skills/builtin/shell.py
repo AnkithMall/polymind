@@ -65,7 +65,8 @@ class ShellSkill(Skill):
             validated = self.validate_params(**kwargs)
             command = validated["command"]
             timeout = validated.get("timeout", ctx.timeout_seconds) or ctx.timeout_seconds
-            workdir = validated.get("workdir") or ctx.working_dir
+            workdir = str(ctx.resolve_path(validated.get("workdir") or ctx.working_dir))
+            ctx.check_command(command)
 
             start = time.time()
             try:

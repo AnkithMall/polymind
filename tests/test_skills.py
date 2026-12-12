@@ -684,10 +684,12 @@ class TestEnableDisable:
 
         monkeypatch.setattr(reg_module, "artifact_dir", lambda: tmp_path)
         # Ensure the skills dir doesn't interfere
-        reg_module._save_skills_config({
-            "shell": {"status": "disabled", "source": "builtin"},
-            "read_file": {"status": "enabled", "source": "builtin"},
-        })
+        reg_module._save_skills_config(
+            {
+                "shell": {"status": "disabled", "source": "builtin"},
+                "read_file": {"status": "enabled", "source": "builtin"},
+            }
+        )
 
         loaded = reg_module._load_skills_config()
         assert loaded["shell"]["status"] == "disabled"

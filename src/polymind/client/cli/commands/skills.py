@@ -70,7 +70,12 @@ def list_skills(
     console.print(table)
     total = len(registry.list_skills())
     enabled = len(registry.list_enabled())
-    console.print(f"\n[dim]{enabled}/{total} skill(s) enabled[/]")
+    console.print(f"\n[dim]{enabled}/{total} tool skill(s) enabled[/]")
+
+    agent_skills = registry.list_agent_skills()
+    if agent_skills:
+        names = ", ".join(skill.name for skill in agent_skills)
+        console.print(f"[dim]SKILL.md packages: {names} (see: polymind skills agents)[/]")
 
 
 @app.command("show")
@@ -83,17 +88,29 @@ def show_skill(name: str = typer.Argument(help="Skill name")) -> None:
 
     manifest = registry.get_manifest(name)
     if manifest is None:
-        console.print(f"[red]Skill '{name}' not found.[/]")
-        raise typer.Exit(code=1)
+        skill = registry.get_agent_skill(name)
+        if skill is None:
+            console.print(f"[red]Skill '{name}' not found.[/]")
+            raise typer.Exit(code=1)
+        body = registry.load_agent_skill(name)
+        console.print(
+            Panel(
+                f"[bold]Name:[/] {skill.name}\n"
+                f"[bold]Source:[/] {skill.source}\n"
+                f"[bold]Directory:[/] {skill.directory}\n\n{body}",
+                title=f"SKILL.md: {skill.name}",
+                border_style="cyan",
+            )
+        )
+        return
 
     status_color = "green" if manifest.status.value == "enabled" else "red"
 
     lines = [
         f"[bold]Name:[/] {manifest.name}",
         f"[bold]Status:[/] [{status_color}]{manifest.status.value}[/]",
-        f"[bold]Source:[/] {manifest.source.value}" + (
-            f" ({manifest.source_detail})" if manifest.source_detail else ""
-        ),
+        f"[bold]Source:[/] {manifest.source.value}"
+        + (f" ({manifest.source_detail})" if manifest.source_detail else ""),
         f"[bold]Version:[/] {manifest.version}",
         f"[bold]Author:[/] {manifest.author}",
         f"[bold]Description:[/] {manifest.description}",
@@ -188,6 +205,59 @@ def skill_status() -> None:
         for m in error_skills:
             console.print(f"  ✗ {m.name}: {m.source_detail or 'unknown error'}")
 
+    issues = registry.discovery_issues
+    if issues:
+        console.print("\n[bold yellow]Discovery issues:[/]")
+        for issue in issues:
+            console.print(f"  • [{issue.source}] {issue.name}: {issue.error}")
+
+
+@app.command("agents")
+def list_agent_skills(
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON."),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Show discovery issues."),
+) -> None:
+    """List Claude-style SKILL.md packages discovered from the workspace."""
+    from polymind.core.skills.registry import SkillRegistry
+
+    registry = SkillRegistry(include_mcp=False)
+    registry.discover()
+    skills = registry.list_agent_skills()
+
+    if json_output:
+        payload = {
+            "skills": [skill.to_dict() for skill in skills],
+            "issues": [issue.to_dict() for issue in registry.discovery_issues],
+        }
+        typer.echo(json.dumps(payload, indent=2))
+        return
+
+    if not skills:
+        console.print("[yellow]No SKILL.md packages discovered.[/]")
+        console.print(
+            "[dim]Add one under .agents/skills/<name>/SKILL.md or $POLYMIND_SKILLS_DIR.</]"
+        )
+    else:
+        table = Table(show_header=True, header_style="bold")
+        table.add_column("Skill", style="cyan", no_wrap=True)
+        table.add_column("Source", no_wrap=True)
+        table.add_column("Description", overflow="fold")
+        table.add_column("Directory", overflow="fold")
+        for skill in skills:
+            table.add_row(
+                skill.name,
+                skill.source,
+                skill.description[:60],
+                skill.directory,
+            )
+        console.print(table)
+        console.print("[dim]Load from an agent session with: /skill <name> or the `skill` tool.[/]")
+
+    if verbose and registry.discovery_issues:
+        console.print("\n[bold yellow]Discovery issues:[/]")
+        for issue in registry.discovery_issues:
+            console.print(f"  • [{issue.source}] {issue.name}: {issue.error}")
+
 
 @app.command("enable")
 def enable_skill(name: str = typer.Argument(help="Skill name to enable")) -> None:
@@ -195,7 +265,7 @@ def enable_skill(name: str = typer.Argument(help="Skill name to enable")) -> Non
     from polymind.core.skills.registry import SkillRegistry
 
     registry = SkillRegistry()
-    if registry.enable(name):
+    if registry.enable(name, persist=True):
         console.print(f"[green]✓ Enabled skill '{name}'[/]")
     else:
         console.print(f"[red]Skill '{name}' not found.[/]")
@@ -208,7 +278,7 @@ def disable_skill(name: str = typer.Argument(help="Skill name to disable")) -> N
     from polymind.core.skills.registry import SkillRegistry
 
     registry = SkillRegistry()
-    if registry.disable(name):
+    if registry.disable(name, persist=True):
         console.print(f"[yellow]✗ Disabled skill '{name}'[/]")
     else:
         console.print(f"[red]Skill '{name}' not found.[/]")
@@ -256,105 +326,46 @@ def run_agent(
     model_id: str = typer.Option("", "--model", "-m", help="Model ID to use"),
     approve: bool = typer.Option(False, "--approve", help="Auto-approve all tool calls"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show agent reasoning steps"),
+    read_only: bool = typer.Option(False, "--read-only", help="Disable write tools"),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output"),
+    tool_mode: str = typer.Option(
+        "",
+        "--tool-mode",
+        help="Tool-call protocol: auto (default), native, prompt, or off.",
+    ),
 ) -> None:
     """Run the agent loop with skills enabled."""
-    from polymind.core.model.registry import ModelRegistry
-    from polymind.core.runtime.artifact import load_runtime_config
-    from polymind.core.skills.agent import AgentConfig, AgentLoop, LlamaProvider
-    from polymind.core.skills.registry import SkillRegistry
-    from polymind.core.skills.sandbox import SandboxConfig
-
-    skill_registry = SkillRegistry()
-    skill_registry.discover()
-
-    model_reg = ModelRegistry()
-    models = model_reg.load()
-
-    if not models:
-        console.print("[red]No models installed. Run: polymind model download[/]")
-        raise typer.Exit(code=1)
-
-    selected = None
-    if model_id:
-        for m in models:
-            if str(m.id) == model_id or m.filename == model_id:
-                selected = m
-                break
-        if not selected:
-            console.print(f"[red]Model '{model_id}' not found.[/]")
-            raise typer.Exit(code=1)
-    else:
-        selected = models[0]
-
-    enabled_names = skill_registry.list_enabled_names()
-    console.print(f"[dim]Using model: {selected.filename}[/]")
-    console.print(f"[dim]Skills enabled: {', '.join(enabled_names)}[/]")
-    console.print()
-
-    from llama_cpp import Llama
-
-    config = load_runtime_config(str(selected.id))
-    gpu_layers = config.gpu_layers if config else 0
-    threads = config.threads if config else 4
-    ctx_size = config.context_size if config else 2048
-    batch_size = config.batch_size if config else 256
-
-    console.print("[dim]Loading model...[/]")
-    try:
-        llm = Llama(
-            model_path=selected.local_path,
-            n_gpu_layers=gpu_layers,
-            n_threads=threads,
-            n_ctx=ctx_size,
-            n_batch=batch_size,
-            verbose=False,
-        )
-    except Exception:
-        console.print("[yellow]GPU load failed, falling back to CPU...[/]")
-        llm = Llama(
-            model_path=selected.local_path,
-            n_gpu_layers=0,
-            n_threads=threads,
-            n_ctx=ctx_size,
-            n_batch=batch_size,
-            verbose=False,
-        )
-
-    provider = LlamaProvider(llm)
-
-    sandbox_cfg = SandboxConfig()
-    if approve:
-        sandbox_cfg.auto_approved_skills = enabled_names
-
-    agent_cfg = AgentConfig(
-        verbose=verbose,
-        approval_callback=lambda name, perm, args: (
-            True if approve else _ask_approval(name, perm, args)
-        ),
+    from polymind.client.cli.agent_runtime import (
+        AgentOptions,
+        AgentSetupError,
+        run_agent_once,
     )
 
-    agent = AgentLoop(provider, skill_registry, sandbox_cfg, agent_cfg)
+    if tool_mode:
+        from polymind.core.skills.types import ToolMode
 
-    console.print("[bold cyan]Polymind Agent[/] (skills-enabled)")
-    console.print(f"[dim]Prompt: {prompt}[/]")
-    console.print()
+        try:
+            ToolMode(tool_mode)
+        except ValueError:
+            console.print("[red]--tool-mode must be auto, native, prompt, or off[/]")
+            raise typer.Exit(code=1)
 
-    result = agent.run(prompt, context={"working_dir": str(Path.cwd())})
+    options = AgentOptions(
+        model_id=model_id,
+        approve=approve,
+        verbose=verbose,
+        read_only=read_only,
+        json_output=json_output,
+        tool_mode=tool_mode,
+    )
+    try:
+        result = run_agent_once(prompt, options)
+    except AgentSetupError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(code=1)
 
-    if verbose and result.steps:
-        for step in result.steps:
-            if step.tool_name:
-                status_icon = "✓" if step.status.value == "complete" else "✗"
-                console.print(
-                    f"  [dim]Step {step.step_number}:[/] {status_icon} "
-                    f"{step.tool_name}({json.dumps(step.tool_args)[:80]})"
-                )
-
-    console.print()
-    console.print(Panel(result.response, title="Response", border_style="green"))
-
-    if result.tools_used:
-        console.print(f"[dim]Tools used: {', '.join(result.tools_used)}[/]")
+    if not result.success and not json_output:
+        raise typer.Exit(code=1)
 
 
 @app.command("install")
@@ -393,37 +404,86 @@ app.add_typer(mcp_app, name="mcp")
 @mcp_app.command("add")
 def mcp_add(
     name: str = typer.Argument(help="Server name (e.g., 'filesystem')"),
-    command: str = typer.Option(..., "--command", "-c", help="Command to run (e.g., npx, python)"),
+    command: str = typer.Option("", "--command", "-c", help="Command to run (stdio transport)"),
     args: str = typer.Option("[]", "--args", help="JSON array of arguments"),
     env: str = typer.Option("{}", "--env", help="JSON object of environment variables"),
     cwd: str = typer.Option("", "--cwd", help="Working directory for the server"),
+    url: str = typer.Option("", "--url", help="Server URL (HTTP/SSE transport)"),
+    transport: str = typer.Option(
+        "",
+        "--transport",
+        help="Transport: stdio (default), http, or sse",
+    ),
+    headers: str = typer.Option("{}", "--headers", help="JSON object of HTTP headers"),
+    timeout: int = typer.Option(30, "--timeout", help="Request timeout in seconds"),
+    requires_approval: bool = typer.Option(
+        False,
+        "--requires-approval",
+        help="Require user approval before calling this server's tools.",
+    ),
 ) -> None:
-    """Add an MCP server.
+    """Add an MCP server (stdio or HTTP/SSE).
 
     Examples:
-        polymind skills mcp add filesystem --command npx --args '["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]'
-        polymind skills mcp add github --command npx --args '["-y", "@modelcontextprotocol/server-github"]'
+        polymind skills mcp add filesystem --command npx \
+            --args '["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]'
+
+        polymind skills mcp add remote --url https://example.com/mcp --transport http
     """
     from polymind.core.skills.registry import _load_mcp_config, _save_mcp_config
 
     try:
         args_list = json.loads(args)
         env_dict = json.loads(env)
+        headers_dict = json.loads(headers)
     except json.JSONDecodeError:
-        console.print("[red]Invalid JSON in --args or --env[/]")
+        console.print("[red]Invalid JSON in --args, --env, or --headers[/]")
         raise typer.Exit(code=1)
 
-    servers = _load_mcp_config()
-    servers[name] = {
-        "command": command,
-        "args": args_list,
-        "env": env_dict if env_dict else None,
-        "cwd": cwd or None,
+    if not command and not url:
+        console.print("[red]Provide either --command (stdio) or --url (HTTP)[/]")
+        raise typer.Exit(code=1)
+
+    normalized_transport = transport.lower()
+    if normalized_transport not in ("", "stdio", "http", "sse", "streamable-http"):
+        console.print("[red]--transport must be stdio, http, or sse[/]")
+        raise typer.Exit(code=1)
+    if url and normalized_transport == "stdio":
+        console.print("[red]--url cannot be used with --transport stdio[/]")
+        raise typer.Exit(code=1)
+    if not url and normalized_transport in ("http", "sse", "streamable-http"):
+        console.print("[red]--transport http/sse requires --url[/]")
+        raise typer.Exit(code=1)
+
+    config: dict = {
         "enabled": True,
+        "timeout": timeout,
+        "requires_approval": requires_approval,
     }
+    if url:
+        config["url"] = url
+        config["transport"] = "sse" if normalized_transport == "sse" else "http"
+        if headers_dict:
+            config["headers"] = headers_dict
+        if command:
+            config["command"] = command
+    else:
+        config["command"] = command
+        config["args"] = args_list
+        config["transport"] = "stdio"
+    if env_dict:
+        config["env"] = env_dict
+    if cwd:
+        config["cwd"] = cwd
+
+    servers = _load_mcp_config()
+    servers[name] = config
     _save_mcp_config(servers)
     console.print(f"[green]✓ Added MCP server '{name}'[/]")
-    console.print(f"[dim]  Command: {command} {' '.join(args_list)}[/]")
+    if url:
+        console.print(f"[dim]  URL: {url} ({config['transport']})[/]")
+    else:
+        console.print(f"[dim]  Command: {command} {' '.join(args_list)}[/]")
     console.print("[dim]  Run 'polymind skills mcp list' to see status[/]")
 
 
@@ -436,7 +496,9 @@ def mcp_list() -> None:
     servers = _load_mcp_config()
     if not servers:
         console.print("[yellow]No MCP servers configured.[/]")
-        console.print("[dim]Add one with: polymind skills mcp add <name> --command <cmd> --args '[...]''[/]")
+        console.print(
+            "[dim]Add one with: polymind skills mcp add <name> --command <cmd> --args '[...]'[/]"
+        )
         return
 
     registry = SkillRegistry()
@@ -445,13 +507,20 @@ def mcp_list() -> None:
     for server_name, cfg in servers.items():
         status = "✓ enabled" if cfg.get("enabled", True) else "✗ disabled"
         status_style = "green" if cfg.get("enabled", True) else "dim"
+        transport = str(cfg.get("transport") or ("http" if cfg.get("url") else "stdio"))
 
-        console.print(f"\n[bold]MCP Server: {server_name}[/] [{status_style}]{status}[/]")
-        console.print(f"  Command: {cfg.get('command', '')} {' '.join(cfg.get('args', []))}")
+        console.print(
+            f"\n[bold]MCP Server: {server_name}[/] [{status_style}]{status}[/]"
+            f" [dim]({transport})[/]"
+        )
+        if cfg.get("url"):
+            console.print(f"  URL: {cfg.get('url')}")
+        else:
+            console.print(f"  Command: {cfg.get('command', '')} {' '.join(cfg.get('args', []))}")
 
-        # Show tools from this server
         mcp_skills = [
-            m for m in registry.list_skills()
+            m
+            for m in registry.list_skills()
             if m.source == SkillSource.MCP and m.source_detail == f"mcp:{server_name}"
         ]
         if mcp_skills:
@@ -460,7 +529,79 @@ def mcp_list() -> None:
                 status_icon = "✓" if m.status.value == "enabled" else "✗"
                 console.print(f"    {status_icon} {m.name}: {m.description[:60]}")
         else:
-            console.print("  [dim]No tools discovered (server may not be running)[/]")
+            console.print("  [dim]No tools discovered (server may not be reachable)[/]")
+
+    registry.close()
+
+
+@mcp_app.command("tools")
+def mcp_tools(
+    name: str = typer.Argument(help="MCP server name"),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON."),
+) -> None:
+    """List tools exposed by one MCP server."""
+    from polymind.core.skills.mcp_client import MCPError, MCPManager
+
+    servers = _load_mcp_config_safe()
+    if name not in servers:
+        console.print(f"[red]MCP server '{name}' not found.[/]")
+        raise typer.Exit(code=1)
+
+    manager = MCPManager({name: servers[name]})
+    try:
+        tools = manager.list_tools(name)
+    except MCPError as exc:
+        console.print(f"[red]Failed to list tools: {exc}[/]")
+        raise typer.Exit(code=1)
+    finally:
+        manager.close_all()
+
+    if json_output:
+        typer.echo(json.dumps(tools, indent=2))
+        return
+
+    if not tools:
+        console.print("[yellow]Server returned no tools.[/]")
+        return
+
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("Tool", style="cyan", width=28)
+    table.add_column("Description", width=70)
+    for tool in tools:
+        table.add_row(str(tool.get("name", "")), str(tool.get("description", ""))[:70])
+    console.print(table)
+
+
+@mcp_app.command("enable")
+def mcp_enable(name: str = typer.Argument(help="MCP server name")) -> None:
+    """Enable a configured MCP server."""
+    _set_mcp_enabled(name, True)
+
+
+@mcp_app.command("disable")
+def mcp_disable(name: str = typer.Argument(help="MCP server name")) -> None:
+    """Disable a configured MCP server."""
+    _set_mcp_enabled(name, False)
+
+
+def _set_mcp_enabled(name: str, enabled: bool) -> None:
+    from polymind.core.skills.registry import _load_mcp_config, _save_mcp_config
+
+    servers = _load_mcp_config()
+    if name not in servers:
+        console.print(f"[red]MCP server '{name}' not found.[/]")
+        raise typer.Exit(code=1)
+    servers[name]["enabled"] = enabled
+    _save_mcp_config(servers)
+    state = "enabled" if enabled else "disabled"
+    color = "green" if enabled else "yellow"
+    console.print(f"[{color}]MCP server '{name}' {state}.[/]")
+
+
+def _load_mcp_config_safe() -> dict:
+    from polymind.core.skills.registry import _load_mcp_config
+
+    return _load_mcp_config()
 
 
 @mcp_app.command("remove")
@@ -483,30 +624,27 @@ def mcp_test(
     name: str = typer.Argument(help="Server name to test"),
 ) -> None:
     """Test connection to an MCP server and list its tools."""
-    from polymind.core.skills.mcp_client import list_mcp_tools
-    from polymind.core.skills.registry import _load_mcp_config
+    from polymind.core.skills.mcp_client import MCPError, MCPManager
 
-    servers = _load_mcp_config()
+    servers = _load_mcp_config_safe()
     if name not in servers:
         console.print(f"[red]MCP server '{name}' not found.[/]")
         raise typer.Exit(code=1)
 
-    cfg = servers[name]
     console.print(f"[dim]Connecting to MCP server '{name}'...[/]")
+    manager = MCPManager({name: servers[name]})
+    try:
+        tools = manager.list_tools(name)
+    except MCPError as exc:
+        console.print(f"[red]✗ Connection failed: {exc}[/]")
+        console.print("[dim]  Check the command/URL, and make sure dependencies are installed.[/]")
+        raise typer.Exit(code=1)
+    finally:
+        manager.close_all()
 
-    tools = list_mcp_tools(cfg)
     if tools:
         console.print(f"[green]✓ Connected! Found {len(tools)} tool(s):[/]")
-        for t in tools:
-            console.print(f"  • {t['name']}: {t.get('description', '')[:60]}")
+        for tool in tools:
+            console.print(f"  • {tool.get('name', '')}: {str(tool.get('description', ''))[:60]}")
     else:
-        console.print("[red]✗ Failed to connect or no tools found.[/]")
-        console.print("[dim]  Make sure the server command is correct and dependencies are installed.[/]")
-
-
-def _ask_approval(skill_name: str, permission: str, args: dict) -> bool:
-    """Ask user for approval."""
-    console.print(f"[yellow]⚠️  Skill '{skill_name}' requests {permission} permission.[/]")
-    console.print(f"[dim]Arguments: {json.dumps(args, indent=2)[:200]}[/]")
-    response = typer.confirm("Allow execution?")
-    return response
+        console.print("[yellow]Connected, but the server returned no tools.[/]")

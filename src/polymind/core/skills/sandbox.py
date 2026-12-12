@@ -28,15 +28,18 @@ class SandboxConfig:
     max_output_bytes: int = 1024 * 100  # 100KB
     default_timeout: int = 30
     network_allowed: bool = False
+    read_only: bool = False
     require_approval_for: list[str] = field(default_factory=list)
 
     # Pre-approved skills (skip approval prompt)
     auto_approved_skills: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        # Ensure home directory is always in allowed_dirs
+        # Ensure the working directory, home, and /tmp are usable by default.
         home = str(Path.home())
-        if home not in self.allowed_dirs:
+        if not self.allowed_dirs:
+            self.allowed_dirs = [str(Path.cwd()), home, "/tmp"]
+        elif home not in self.allowed_dirs:
             self.allowed_dirs.append(home)
 
 
@@ -47,18 +50,21 @@ class SandboxEnforcer:
         self.config = config or SandboxConfig()
 
     def check_permission(self, skill_name: str, permission: Permission) -> bool:
-        """Check if a skill has the required permission."""
+        """Check whether a skill is allowed to use a permission."""
         if self.config.policy == SandboxPolicy.DISABLED:
             return True
 
-        # Network permission
+        if self.config.read_only and permission in (
+            Permission.FS_WRITE,
+            Permission.SHELL,
+            Permission.PYTHON,
+        ):
+            return False
+
         if permission == Permission.NETWORK and not self.config.network_allowed:
             return False
 
-        # Shell permission — check blocked commands
-        if permission == Permission.SHELL:
-            return True  # Shell access is allowed but sandboxed
-
+        # Shell access is allowed but approval-gated (see needs_approval).
         return True
 
     def check_path_access(self, path: str, writing: bool = False) -> bool:
@@ -66,13 +72,16 @@ class SandboxEnforcer:
         if self.config.policy == SandboxPolicy.DISABLED:
             return True
 
+        if writing and self.config.read_only:
+            return False
+
         try:
-            resolved = str(Path(path).resolve())
+            resolved = str(Path(path).expanduser().resolve())
         except (OSError, ValueError):
             return False
 
         for allowed in self.config.allowed_dirs:
-            allowed_resolved = str(Path(allowed).resolve())
+            allowed_resolved = str(Path(allowed).expanduser().resolve())
             if resolved.startswith(allowed_resolved + os.sep) or resolved == allowed_resolved:
                 return True
 
@@ -89,10 +98,16 @@ class SandboxEnforcer:
         if permission.value in self.config.require_approval_for:
             return True
 
-        if permission == Permission.SHELL and self.config.policy == SandboxPolicy.STRICT:
+        if permission == Permission.SHELL:
             return True
 
-        if permission == Permission.FS_WRITE and self.config.policy == SandboxPolicy.STRICT:
+        if permission == Permission.FS_WRITE:
+            return self.config.policy in (SandboxPolicy.BASIC, SandboxPolicy.STRICT)
+
+        if permission == Permission.PYTHON:
+            return True
+
+        if permission == Permission.NETWORK:
             return True
 
         return False
@@ -105,10 +120,14 @@ class SandboxEnforcer:
     ) -> SkillContext:
         """Create a sandboxed context for skill execution."""
         return SkillContext(
-            working_dir=str(Path(working_dir).resolve()),
+            working_dir=str(Path(working_dir).expanduser().resolve()),
             timeout_seconds=timeout or self.config.default_timeout,
             max_output_bytes=self.config.max_output_bytes,
             skill_name=skill_name,
+            allowed_dirs=list(self.config.allowed_dirs),
+            network_allowed=self.config.network_allowed,
+            read_only=self.config.read_only,
+            blocked_commands=list(self.config.blocked_commands),
         )
 
     def truncate_output(self, output: str) -> tuple[str, bool]:
@@ -144,8 +163,6 @@ def default_sandbox_config() -> SandboxConfig:
             "dd if=",
             ":(){:|:&};:",  # fork bomb
             "chmod -R 777 /",
-            "wget http://malicious",
-            "curl http://malicious",
         ],
         max_output_bytes=1024 * 100,  # 100KB
         default_timeout=30,

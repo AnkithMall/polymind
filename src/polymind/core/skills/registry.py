@@ -1,28 +1,40 @@
 """Skill registry — discovers, loads, and manages skills.
 
 Skills are discovered from:
-1. Built-in skills (polymind.core.skills.builtin.*)
-2. User skills (~/.polymind/skills/<name>.py or <name>/)
-3. MCP servers (via MCP client)
-4. Plugin skills (polymind plugin install <name>)
+1. Built-in tool skills (polymind.core.skills.builtin.*)
+2. User tool skills (.polymind/skills/<name>.py or <name>/)
+3. Agent instruction skills (.agents/skills/<name>/SKILL.md, .polymind/skills/)
+4. MCP servers (stdio or HTTP)
+5. Plugin skills (reserved)
 
-Each skill has a manifest (YAML or code-based) that defines its
-name, description, parameters, and permissions.
-
-Config is persisted to .polymind/skills.yaml for enable/disable state.
+Each tool skill has a manifest (YAML or code-based) that defines its name,
+description, parameters, and permissions. Agent skills are progressive-
+disclosure Markdown packages loaded through the built-in ``skill`` tool.
 """
 
 from __future__ import annotations
 
 import importlib
 import importlib.util
+import re
 from pathlib import Path
 
 import yaml
 
 from polymind.core.paths import artifact_dir
 from polymind.core.skills.base import Skill
+from polymind.core.skills.builtin.skill import SkillLoaderSkill
+from polymind.core.skills.mcp_client import (
+    MCPManager,
+    call_mcp_tool,
+    list_mcp_tools,
+    load_mcp_servers,
+    save_mcp_servers,
+)
+from polymind.core.skills.skills_md import AgentSkillCatalog
 from polymind.core.skills.types import (
+    AgentSkill,
+    DiscoveryIssue,
     Permission,
     SkillManifest,
     SkillParam,
@@ -60,19 +72,27 @@ def _save_skills_config(skills_state: dict[str, dict]) -> None:
 class SkillRegistry:
     """Central registry for all available skills."""
 
-    def __init__(self) -> None:
+    def __init__(self, include_mcp: bool = True) -> None:
+        self.include_mcp = include_mcp
         self._skills: dict[str, Skill] = {}
         self._manifests: dict[str, SkillManifest] = {}
         self._sources: dict[str, SkillSource] = {}
         self._disabled: set[str] = set()
         self._discovered = False
-        self._mcp_servers: dict[str, dict] = {}  # name -> server config
+        self._issues: list[DiscoveryIssue] = []
+        self._agent_catalog = AgentSkillCatalog()
+        self._mcp_servers: dict[str, dict] = {}
+        self._mcp_manager: MCPManager | None = None
 
         # Load persisted enable/disable state
         config = _load_skills_config()
         for name, info in config.items():
             if isinstance(info, dict) and info.get("status") == "disabled":
                 self._disabled.add(name)
+
+        self._maybe_create_mcp_manager()
+
+    # ── Properties ──────────────────────────────────────────
 
     @property
     def skills(self) -> dict[str, Skill]:
@@ -82,18 +102,65 @@ class SkillRegistry:
     def manifests(self) -> dict[str, SkillManifest]:
         return dict(self._manifests)
 
+    @property
+    def agent_skill_catalog(self) -> AgentSkillCatalog:
+        return self._agent_catalog
+
+    @property
+    def discovery_issues(self) -> list[DiscoveryIssue]:
+        self.discover()
+        return list(self._issues)
+
+    # ── Discovery ───────────────────────────────────────────
+
+    def _maybe_create_mcp_manager(self) -> None:
+        if not self.include_mcp:
+            self._mcp_manager = None
+            return
+        try:
+            servers = _load_mcp_config()
+            self._mcp_servers = servers
+            self._mcp_manager = MCPManager(servers) if servers else MCPManager(servers={})
+        except Exception as exc:
+            self._issues.append(DiscoveryIssue("mcp", "manager", str(exc)))
+            self._mcp_manager = None
+
     def discover(self) -> None:
-        """Discover all available skills (built-in + user + MCP)."""
+        """Discover all available skills (agent + built-in + user + MCP)."""
         if self._discovered:
             return
 
+        self._issues = []
+        self._discover_agent_skills()
         self._discover_builtin()
         self._discover_user_skills()
         self._discover_mcp_skills()
         self._discovered = True
 
+    def refresh(self) -> None:
+        """Forget discovered state so the next access re-discovers everything."""
+        if self._mcp_manager is not None:
+            try:
+                self._mcp_manager.close_all()
+            except Exception:
+                pass
+        self._skills.clear()
+        self._manifests.clear()
+        self._sources.clear()
+        self._issues = []
+        self._agent_catalog = AgentSkillCatalog()
+        self._discovered = False
+        self._maybe_create_mcp_manager()
+
+    def _discover_agent_skills(self) -> None:
+        try:
+            self._agent_catalog.discover(force=True)
+            self._issues.extend(self._agent_catalog.issues)
+        except Exception as exc:
+            self._issues.append(DiscoveryIssue("agent", "catalog", str(exc)))
+
     def _discover_builtin(self) -> None:
-        """Load all built-in skills."""
+        """Load all built-in tool skills."""
         from polymind.core.skills.builtin import BUILTIN_SKILLS
 
         for skill_cls in BUILTIN_SKILLS:
@@ -107,18 +174,35 @@ class SkillRegistry:
             self._manifests[manifest.name] = manifest
             self._sources[manifest.name] = SkillSource.BUILTIN
 
+        # The skill loader is registry-aware; register it after the catalog.
+        loader = SkillLoaderSkill(self._agent_catalog)
+        manifest = loader.manifest()
+        manifest.source = SkillSource.BUILTIN
+        manifest.status = (
+            SkillStatus.DISABLED if manifest.name in self._disabled else SkillStatus.ENABLED
+        )
+        self._skills[manifest.name] = loader
+        self._manifests[manifest.name] = manifest
+        self._sources[manifest.name] = SkillSource.BUILTIN
+
     def _discover_user_skills(self) -> None:
-        """Discover and load user-defined skills from .polymind/skills/."""
+        """Discover user tool skills from .polymind/skills/."""
         skills_dir = artifact_dir() / "skills"
         if not skills_dir.exists():
             return
 
-        for item in skills_dir.iterdir():
+        try:
+            items = list(skills_dir.iterdir())
+        except OSError as exc:
+            self._issues.append(DiscoveryIssue("user", str(skills_dir), str(exc)))
+            return
+
+        for item in items:
             if item.is_file() and item.suffix == ".py" and not item.name.startswith("_"):
                 self._load_skill_module(item)
             elif item.is_dir() and (item / "__init__.py").exists():
                 self._load_skill_package(item)
-            elif item.is_file() and item.suffix == ".yaml":
+            elif item.is_file() and item.suffix in (".yaml", ".yml"):
                 self._load_skill_yaml(item)
 
     def _load_skill_module(self, path: Path) -> None:
@@ -127,33 +211,33 @@ class SkillRegistry:
             spec = importlib.util.spec_from_file_location(
                 f"polymind_user_skill_{path.stem}", str(path)
             )
-            if spec and spec.loader:
-                module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
-                if hasattr(module, "SKILL_CLASS"):
-                    skill = module.SKILL_CLASS()
-                elif hasattr(module, "Skill"):
-                    for attr_name in dir(module):
-                        attr = getattr(module, attr_name)
-                        if isinstance(attr, type) and issubclass(attr, Skill) and attr is not Skill:
-                            skill = attr()
-                            break
-                    else:
-                        return
-                else:
-                    return
+            if not spec or not spec.loader:
+                raise ImportError(f"Cannot load module: {path}")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            skill: Skill | None = None
+            if hasattr(module, "SKILL_CLASS"):
+                skill = module.SKILL_CLASS()
+            elif hasattr(module, "Skill"):
+                for attr_name in dir(module):
+                    attr = getattr(module, attr_name)
+                    if isinstance(attr, type) and issubclass(attr, Skill) and attr is not Skill:
+                        skill = attr()
+                        break
+            if skill is None:
+                raise ValueError("No Skill subclass or SKILL_CLASS found")
 
-                manifest = skill.manifest()
-                manifest.source = SkillSource.USER
-                manifest.source_detail = str(path)
-                manifest.status = (
-                    SkillStatus.DISABLED if manifest.name in self._disabled else SkillStatus.ENABLED
-                )
-                self._skills[manifest.name] = skill
-                self._manifests[manifest.name] = manifest
-                self._sources[manifest.name] = SkillSource.USER
-        except Exception:
-            pass
+            manifest = skill.manifest()
+            manifest.source = SkillSource.USER
+            manifest.source_detail = str(path)
+            manifest.status = (
+                SkillStatus.DISABLED if manifest.name in self._disabled else SkillStatus.ENABLED
+            )
+            self._skills[manifest.name] = skill
+            self._manifests[manifest.name] = manifest
+            self._sources[manifest.name] = SkillSource.USER
+        except Exception as exc:
+            self._issues.append(DiscoveryIssue("user", str(path), str(exc)))
 
     def _load_skill_package(self, path: Path) -> None:
         """Load a skill package (directory with __init__.py)."""
@@ -165,56 +249,93 @@ class SkillRegistry:
             with path.open() as f:
                 data = yaml.safe_load(f)
             if not data or "name" not in data:
-                return
+                raise ValueError("YAML skill must define 'name'")
 
             handler_path = data.pop("handler", None)
-            if handler_path and Path(handler_path).exists():
-                spec = importlib.util.spec_from_file_location(
-                    f"polymind_yaml_skill_{data['name']}", handler_path
-                )
-                if spec and spec.loader:
-                    module = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(module)
-                    if hasattr(module, "execute"):
-                        manifest = _manifest_from_yaml(data)
-                        manifest.source = SkillSource.USER
-                        manifest.source_detail = str(path)
-                        manifest.status = (
-                            SkillStatus.DISABLED
-                            if manifest.name in self._disabled
-                            else SkillStatus.ENABLED
-                        )
-                        skill = _YamlSkillWrapper(manifest, module.execute)
-                        self._skills[manifest.name] = skill
-                        self._manifests[manifest.name] = manifest
-                        self._sources[manifest.name] = SkillSource.USER
-        except Exception:
-            pass
+            if not handler_path:
+                raise ValueError("YAML skill must define 'handler'")
+            resolved = Path(handler_path)
+            if not resolved.is_absolute():
+                resolved = path.parent / resolved
+            if not resolved.exists():
+                raise FileNotFoundError(f"Skill handler not found: {resolved}")
+
+            spec = importlib.util.spec_from_file_location(
+                f"polymind_yaml_skill_{data['name']}", str(resolved)
+            )
+            if not spec or not spec.loader:
+                raise ImportError(f"Cannot load handler: {resolved}")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            if not hasattr(module, "execute"):
+                raise ValueError("YAML skill handler must define execute(ctx, **kwargs)")
+
+            manifest = _manifest_from_yaml(data)
+            manifest.source = SkillSource.USER
+            manifest.source_detail = str(path)
+            manifest.status = (
+                SkillStatus.DISABLED if manifest.name in self._disabled else SkillStatus.ENABLED
+            )
+            skill = _YamlSkillWrapper(manifest, module.execute)
+            self._skills[manifest.name] = skill
+            self._manifests[manifest.name] = manifest
+            self._sources[manifest.name] = SkillSource.USER
+        except Exception as exc:
+            self._issues.append(DiscoveryIssue("user", str(path), str(exc)))
 
     def _discover_mcp_skills(self) -> None:
         """Discover tools from configured MCP servers."""
-        mcp_config = _load_mcp_config()
-        for server_name, server_cfg in mcp_config.items():
-            if not server_cfg.get("enabled", True):
-                continue
+        if not self._mcp_manager:
+            return
+
+        self._mcp_servers = _load_mcp_config()
+        if not self._mcp_servers:
+            return
+
+        manager = self._mcp_manager
+        manager.servers = self._mcp_servers
+        for server_name, server_cfg in manager.enabled_servers().items():
             try:
-                tools = _discover_mcp_tools(server_cfg)
-                for tool_info in tools:
-                    skill = _McpToolSkill(tool_info, server_name)
-                    manifest = skill.manifest()
-                    manifest.source = SkillSource.MCP
-                    manifest.source_detail = f"mcp:{server_name}"
-                    manifest.status = (
-                        SkillStatus.DISABLED
-                        if manifest.name in self._disabled
-                        else SkillStatus.ENABLED
-                    )
-                    self._skills[manifest.name] = skill
-                    self._manifests[manifest.name] = manifest
-                    self._sources[manifest.name] = SkillSource.MCP
-                    self._mcp_servers.setdefault(server_name, server_cfg)
-            except Exception:
-                pass  # Skip MCP servers that fail to connect
+                tools = manager.list_tools(server_name)
+            except Exception as exc:
+                self._issues.append(DiscoveryIssue("mcp", server_name, str(exc)))
+                continue
+
+            for tool_info in tools:
+                raw_name = str(tool_info.get("name", "")).strip()
+                if not raw_name:
+                    continue
+                namespaced = self._unique_mcp_name(server_name, raw_name)
+                skill = _McpToolSkill(
+                    tool_info,
+                    server_name,
+                    manager=manager,
+                    namespaced_name=namespaced,
+                )
+                manifest = skill.manifest()
+                manifest.source = SkillSource.MCP
+                manifest.source_detail = f"mcp:{server_name}"
+                manifest.timeout_seconds = int(server_cfg.get("timeout", 30) or 30)
+                manifest.requires_approval = bool(server_cfg.get("requires_approval", False))
+                manifest.status = (
+                    SkillStatus.DISABLED if manifest.name in self._disabled else SkillStatus.ENABLED
+                )
+                self._skills[manifest.name] = skill
+                self._manifests[manifest.name] = manifest
+                self._sources[manifest.name] = SkillSource.MCP
+
+    def _unique_mcp_name(self, server_name: str, tool_name: str) -> str:
+        prefix = _sanitize_tool_part(server_name)
+        tool = _sanitize_tool_part(tool_name)
+        base = f"mcp__{prefix}__{tool}"
+        candidate = base
+        counter = 2
+        while candidate in self._skills or candidate in self._manifests:
+            candidate = f"{base}_{counter}"
+            counter += 1
+        return candidate
+
+    # ── Access ──────────────────────────────────────────────
 
     def get(self, name: str) -> Skill | None:
         """Get a skill by name."""
@@ -227,16 +348,16 @@ class SkillRegistry:
         return self._manifests.get(name)
 
     def list_skills(self) -> list[SkillManifest]:
-        """List all available skill manifests."""
+        """List all available tool skill manifests."""
         self.discover()
         return list(self._manifests.values())
 
     def list_enabled(self) -> list[SkillManifest]:
-        """List only enabled skill manifests."""
+        """List only enabled tool skill manifests."""
         return [m for m in self.list_skills() if m.status == SkillStatus.ENABLED]
 
     def list_disabled(self) -> list[SkillManifest]:
-        """List only disabled skill manifests."""
+        """List only disabled tool skill manifests."""
         return [m for m in self.list_skills() if m.status == SkillStatus.DISABLED]
 
     def list_by_source(self, source: SkillSource) -> list[SkillManifest]:
@@ -244,13 +365,30 @@ class SkillRegistry:
         return [m for m in self.list_skills() if m.source == source]
 
     def list_names(self) -> list[str]:
-        """List all available skill names."""
+        """List all available tool skill names."""
         self.discover()
         return list(self._skills.keys())
 
     def list_enabled_names(self) -> list[str]:
-        """List names of enabled skills."""
+        """List names of enabled tool skills."""
         return [m.name for m in self.list_enabled()]
+
+    def list_agent_skills(self) -> list[AgentSkill]:
+        """List discovered SKILL.md packages."""
+        self.discover()
+        return self._agent_catalog.list()
+
+    def get_agent_skill(self, name: str) -> AgentSkill | None:
+        self.discover()
+        return self._agent_catalog.get(name)
+
+    def load_agent_skill(self, name: str) -> str:
+        self.discover()
+        return self._agent_catalog.load_body(name)
+
+    def agent_skills_prompt(self) -> str:
+        self.discover()
+        return self._agent_catalog.to_prompt()
 
     def filter_by_permission(self, permission: Permission) -> list[SkillManifest]:
         """Filter skills that require a specific permission."""
@@ -266,29 +404,35 @@ class SkillRegistry:
         """Remove a skill from the registry."""
         if name in self._skills:
             del self._skills[name]
-            del self._manifests[name]
+            self._manifests.pop(name, None)
             self._sources.pop(name, None)
             return True
         return False
 
-    def enable(self, name: str) -> bool:
-        """Enable a skill. Returns True if the skill exists."""
+    def enable(self, name: str, persist: bool = False) -> bool:
+        """Enable a skill. Returns True if the skill exists.
+
+        Persistence is opt-in so short-lived registry instances (tests, embedded
+        use) do not rewrite the user's global skill state as a side effect.
+        """
         self.discover()
         if name not in self._manifests:
             return False
         self._disabled.discard(name)
         self._manifests[name].status = SkillStatus.ENABLED
-        self._persist_state()
+        if persist:
+            self._persist_state()
         return True
 
-    def disable(self, name: str) -> bool:
+    def disable(self, name: str, persist: bool = False) -> bool:
         """Disable a skill. Returns True if the skill exists."""
         self.discover()
         if name not in self._manifests:
             return False
         self._disabled.add(name)
         self._manifests[name].status = SkillStatus.DISABLED
-        self._persist_state()
+        if persist:
+            self._persist_state()
         return True
 
     def _persist_state(self) -> None:
@@ -301,21 +445,26 @@ class SkillRegistry:
             }
         _save_skills_config(state)
 
-    def to_system_prompt_tools(self) -> str:
-        """Format enabled skills as tool descriptions for the LLM system prompt."""
+    def to_system_prompt_tools(self, compact: bool = False) -> str:
+        """Format enabled tools as descriptions for the LLM system prompt."""
         manifests = self.list_enabled()
         if not manifests:
             return "No tools available."
 
         lines = ["You have access to the following tools:", ""]
         for m in manifests:
-            lines.append(m.to_tool_description())
+            lines.append(m.to_tool_description(compact=compact))
             lines.append("")
         return "\n".join(lines)
 
     def to_openai_tools(self) -> list[dict]:
         """Convert enabled skills to OpenAI function-calling format."""
         return [m.to_openai_tool() for m in self.list_enabled()]
+
+    def close(self) -> None:
+        """Close persistent MCP sessions owned by this registry."""
+        if self._mcp_manager is not None:
+            self._mcp_manager.close_all()
 
 
 class _YamlSkillWrapper(Skill):
@@ -335,43 +484,62 @@ class _YamlSkillWrapper(Skill):
 class _McpToolSkill(Skill):
     """Wrapper that exposes an MCP server tool as a polymind Skill."""
 
-    def __init__(self, tool_info: dict, server_name: str):
+    def __init__(
+        self,
+        tool_info: dict,
+        server_name: str,
+        manager: MCPManager | None = None,
+        namespaced_name: str | None = None,
+    ):
         self._tool_info = tool_info
         self._server_name = server_name
-        self._manifest = _manifest_from_mcp_tool(tool_info, server_name)
+        self._manager = manager
+        self._raw_name = str(tool_info.get("name", ""))
+        self._manifest = _manifest_from_mcp_tool(
+            tool_info, server_name, name=namespaced_name or self._raw_name
+        )
 
     def manifest(self) -> SkillManifest:
         return self._manifest
 
     def execute(self, ctx, **kwargs):
-        from polymind.core.skills.mcp_client import call_mcp_tool
-
+        if self._manager is not None:
+            return self._manager.call_tool(self._server_name, self._raw_name, kwargs)
         server_cfg = _load_mcp_config().get(self._server_name, {})
-        return call_mcp_tool(server_cfg, self._tool_info["name"], kwargs)
+        return call_mcp_tool(server_cfg, self._raw_name, kwargs)
 
 
-def _manifest_from_mcp_tool(tool_info: dict, server_name: str) -> SkillManifest:
+def _manifest_from_mcp_tool(
+    tool_info: dict,
+    server_name: str,
+    name: str | None = None,
+) -> SkillManifest:
     """Convert an MCP tool definition to a SkillManifest."""
-    input_schema = tool_info.get("inputSchema", {})
-    properties = input_schema.get("properties", {})
-    required = input_schema.get("required", [])
+    input_schema = tool_info.get("inputSchema", tool_info.get("input_schema", {}))
+    properties = input_schema.get("properties", {}) if isinstance(input_schema, dict) else {}
+    required = input_schema.get("required", []) if isinstance(input_schema, dict) else []
 
     params = []
     for pname, pdef in properties.items():
+        if not isinstance(pdef, dict):
+            pdef = {}
+        ptype = pdef.get("type", "string")
+        if ptype not in ("string", "integer", "number", "boolean", "array", "object"):
+            ptype = "string"
         params.append(
             SkillParam(
                 name=pname,
-                type=pdef.get("type", "string"),
-                description=pdef.get("description", ""),
+                type=ptype,
+                description=str(pdef.get("description", "")),
                 required=pname in required,
                 default=pdef.get("default"),
-                enum=pdef.get("enum", []),
+                enum=list(pdef.get("enum", []) or []),
             )
         )
 
     return SkillManifest(
-        name=tool_info["name"],
-        description=tool_info.get("description", ""),
+        name=name or str(tool_info.get("name", "")),
+        description=str(tool_info.get("description", "")),
         version="1.0.0",
         author=server_name,
         params=params,
@@ -379,10 +547,11 @@ def _manifest_from_mcp_tool(tool_info: dict, server_name: str) -> SkillManifest:
         timeout_seconds=30,
         source=SkillSource.MCP,
         source_detail=f"mcp:{server_name}",
+        raw_schema=input_schema if isinstance(input_schema, dict) and input_schema else None,
     )
 
 
-# ── MCP config persistence ─────────────────────────────
+# ── MCP config compatibility wrappers ───────────────────
 
 
 def _mcp_config_path() -> Path:
@@ -391,30 +560,17 @@ def _mcp_config_path() -> Path:
 
 
 def _load_mcp_config() -> dict:
-    """Load MCP server configurations."""
-    path = _mcp_config_path()
-    if path.exists():
-        try:
-            with path.open() as f:
-                data = yaml.safe_load(f) or {}
-            return data.get("servers", {})
-        except Exception:
-            return {}
-    return {}
+    """Load MCP server configurations (YAML + .mcp.json)."""
+    return load_mcp_servers(yaml_path=_mcp_config_path())
 
 
 def _save_mcp_config(servers: dict) -> None:
     """Save MCP server configurations."""
-    path = _mcp_config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w") as f:
-        yaml.dump({"servers": servers}, f, default_flow_style=False)
+    save_mcp_servers(servers, yaml_path=_mcp_config_path())
 
 
 def _discover_mcp_tools(server_cfg: dict) -> list[dict]:
-    """Connect to an MCP server and discover its tools via stdio."""
-    from polymind.core.skills.mcp_client import list_mcp_tools
-
+    """Connect to an MCP server and discover its tools."""
     return list_mcp_tools(server_cfg)
 
 
@@ -452,3 +608,8 @@ def _manifest_from_yaml(data: dict) -> SkillManifest:
         timeout_seconds=data.get("timeout_seconds", 30),
         requires_approval=data.get("requires_approval", False),
     )
+
+
+def _sanitize_tool_part(value: str) -> str:
+    value = re.sub(r"[^A-Za-z0-9_-]+", "_", value).strip("_")
+    return value or "tool"

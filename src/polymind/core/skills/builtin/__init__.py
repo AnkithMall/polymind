@@ -1,4 +1,4 @@
-"""Built-in skills — filesystem, shell, python, web, editor."""
+"""Built-in skills — filesystem, shell, python, web, editor, skill loader."""
 
 from polymind.core.skills.builtin.editor import EditFileSkill, ViewFileSkill
 from polymind.core.skills.builtin.filesystem import (
@@ -9,6 +9,7 @@ from polymind.core.skills.builtin.filesystem import (
 )
 from polymind.core.skills.builtin.python_exec import PythonExecSkill
 from polymind.core.skills.builtin.shell import ShellSkill
+from polymind.core.skills.builtin.skill import SkillLoaderSkill
 from polymind.core.skills.builtin.web import WebFetchSkill
 
 BUILTIN_SKILLS = [
@@ -25,13 +26,14 @@ BUILTIN_SKILLS = [
 
 __all__ = [
     "BUILTIN_SKILLS",
-    "ReadFileSkill",
-    "WriteFileSkill",
+    "EditFileSkill",
     "ListDirSkill",
+    "PythonExecSkill",
+    "ReadFileSkill",
     "SearchFilesSkill",
     "ShellSkill",
-    "PythonExecSkill",
-    "WebFetchSkill",
+    "SkillLoaderSkill",
     "ViewFileSkill",
-    "EditFileSkill",
+    "WebFetchSkill",
+    "WriteFileSkill",
 ]

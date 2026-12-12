@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from polymind.core.skills.base import Skill
 from polymind.core.skills.types import (
     Permission,
@@ -54,9 +52,7 @@ class ViewFileSkill(Skill):
     def execute(self, ctx: SkillContext, **kwargs) -> SkillResult:
         try:
             validated = self.validate_params(**kwargs)
-            path = Path(validated["path"])
-            if not path.is_absolute():
-                path = Path(ctx.working_dir) / path
+            path = ctx.resolve_path(validated["path"])
 
             if not path.exists():
                 return SkillResult(success=False, error=f"File not found: {path}")
@@ -129,9 +125,7 @@ class EditFileSkill(Skill):
     def execute(self, ctx: SkillContext, **kwargs) -> SkillResult:
         try:
             validated = self.validate_params(**kwargs)
-            path = Path(validated["path"])
-            if not path.is_absolute():
-                path = Path(ctx.working_dir) / path
+            path = ctx.resolve_path(validated["path"], writing=True)
 
             if not path.exists():
                 return SkillResult(success=False, error=f"File not found: {path}")

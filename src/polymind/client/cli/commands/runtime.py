@@ -37,8 +37,74 @@ def run(
         "-m",
         help="Model ID (number), filename, or repository ID.",
     ),
+    agent: bool = typer.Option(
+        False,
+        "--agent",
+        help="Run the agent loop with tools instead of a plain chat.",
+    ),
+    prompt: str = typer.Option(
+        "",
+        "--prompt",
+        "-p",
+        help="Run one agent prompt and exit (implies --agent).",
+    ),
+    approve: bool = typer.Option(
+        False,
+        "--approve",
+        "-y",
+        help="Auto-approve agent tool permissions.",
+    ),
+    read_only: bool = typer.Option(
+        False,
+        "--read-only",
+        help="Disable write tools in agent mode.",
+    ),
+    verbose: bool = typer.Option(
+        False,
+        "--verbose",
+        "-v",
+        help="Show agent steps and tool output.",
+    ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit JSON in agent mode.",
+    ),
+    no_mcp: bool = typer.Option(
+        False,
+        "--no-mcp",
+        help="Do not connect to MCP servers in agent mode.",
+    ),
 ) -> None:
     """Run a local model for interactive testing."""
+    if agent or prompt:
+        from polymind.client.cli.agent_runtime import (
+            AgentOptions,
+            AgentSetupError,
+            run_agent_once,
+            run_interactive,
+        )
+
+        options = AgentOptions(
+            model_id=model,
+            approve=approve,
+            read_only=read_only,
+            verbose=verbose,
+            json_output=json_output,
+            no_mcp=no_mcp,
+        )
+        try:
+            if prompt:
+                result = run_agent_once(prompt, options)
+                if not result.success and not json_output:
+                    raise typer.Exit(code=1)
+            else:
+                run_interactive(options)
+        except AgentSetupError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1)
+        return
+
     registry = ModelRegistry()
     models = registry.load()
 

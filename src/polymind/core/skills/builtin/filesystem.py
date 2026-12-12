@@ -56,9 +56,7 @@ class ReadFileSkill(Skill):
     def execute(self, ctx: SkillContext, **kwargs) -> SkillResult:
         try:
             validated = self.validate_params(**kwargs)
-            path = Path(validated["path"])
-            if not path.is_absolute():
-                path = Path(ctx.working_dir) / path
+            path = ctx.resolve_path(validated["path"])
 
             if not path.exists():
                 return SkillResult(success=False, error=f"File not found: {path}")
@@ -126,9 +124,7 @@ class WriteFileSkill(Skill):
     def execute(self, ctx: SkillContext, **kwargs) -> SkillResult:
         try:
             validated = self.validate_params(**kwargs)
-            path = Path(validated["path"])
-            if not path.is_absolute():
-                path = Path(ctx.working_dir) / path
+            path = ctx.resolve_path(validated["path"], writing=True)
 
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(validated["content"], encoding="utf-8")
@@ -185,9 +181,7 @@ class ListDirSkill(Skill):
     def execute(self, ctx: SkillContext, **kwargs) -> SkillResult:
         try:
             validated = self.validate_params(**kwargs)
-            path = Path(validated["path"])
-            if not path.is_absolute():
-                path = Path(ctx.working_dir) / path
+            path = ctx.resolve_path(validated["path"])
 
             if not path.exists():
                 return SkillResult(success=False, error=f"Directory not found: {path}")
@@ -266,9 +260,7 @@ class SearchFilesSkill(Skill):
     def execute(self, ctx: SkillContext, **kwargs) -> SkillResult:
         try:
             validated = self.validate_params(**kwargs)
-            search_path = Path(validated["path"])
-            if not search_path.is_absolute():
-                search_path = Path(ctx.working_dir) / search_path
+            search_path = ctx.resolve_path(validated["path"])
 
             pattern = validated.get("pattern")
             content_search = validated.get("content")

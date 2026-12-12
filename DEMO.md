@@ -497,6 +497,92 @@ Assistant: TCP (Transmission Control Protocol) and UDP (User Datagram Protocol).
 
 ---
 
+## Demo 3: Agent Mode (Tools, Skills, MCP)
+
+> The agent loop works with models that support native function calling **and** models whose chat templates do not.
+
+### Step 1: One-shot agent
+
+```bash
+polymind agent "List the Python files under src/ and summarize what each package does"
+```
+
+The model receives tool descriptions, calls `list_dir` / `read_file`, observes the results, and finishes with a summary. Tool calls are shown as they happen:
+
+```
+  ⚙ step 1: list_dir({"path": "src/polymind"})
+  ✓
+  ⚙ step 2: list_dir({"path": "src/polymind/core"})
+  ✓
+  ⚙ step 3: read_file({"path": "src/polymind/core/skills/agent.py"})
+  ✓
+```
+
+### Step 2: Interactive session
+
+```bash
+polymind agent -m 2
+```
+
+```
+you › inspect README.md and fix stale command examples
+  ⚙ step 1: read_file({"path": "README.md"})
+  ✓
+  ⚙ step 2: edit_file({"path": "README.md", ...})
+  ⚠  Tool 'edit_file' requests fs_write permission.
+Allow? [y]es / [n]o / [a]lways: y
+  ✓
+Response: Updated the README examples...
+```
+
+Session commands: `/tools`, `/skills`, `/mcp`, `/approve`, `/read-only`, `/mode prompt`, `/clear`, `/exit`.
+
+### Step 3: Force prompt mode for a weak model
+
+If a model has no function-calling chat template, use the text protocol explicitly:
+
+```bash
+polymind agent --tool-mode prompt "Read pyproject.toml and list the dependencies"
+```
+
+`auto` (the default) already falls back automatically when native tools are rejected.
+
+### Step 4: Load a SKILL.md package
+
+```bash
+mkdir -p .agents/skills/repo-review
+cat > .agents/skills/repo-review/SKILL.md <<'EOF'
+---
+name: repo-review
+description: Review a repository for bugs, missing tests, and risky changes.
+---
+
+1. List the project structure.
+2. Read the main entry points.
+3. Run the test suite.
+4. Report findings with file paths and line numbers.
+EOF
+
+polymind agent
+you › /skills
+you › /repo-review Review the skills subsystem
+```
+
+### Step 5: Add an MCP server
+
+```bash
+polymind skills mcp add filesystem \
+  --command npx \
+  --args '["-y", "@modelcontextprotocol/server-filesystem", "."]'
+
+polymind skills mcp test filesystem
+polymind agent "Use the filesystem MCP tools to find TODO comments"
+```
+
+MCP tools are persistent for the session and namespaced (`mcp__filesystem__read_file`) so servers cannot collide with built-ins. HTTP and SSE servers use `--url` plus `--transport http|sse`.
+
+---
+
 ## Quick Reference
 
 ### Model Management

@@ -1,11 +1,11 @@
 # polymind
 
-Hardware-aware local LLM toolkit that auto-optimizes runtime configs, ranks models by domain-specific benchmarks, and runs multi-model pipelines -- built for hardware-constrained machines.
+Hardware-aware local LLM toolkit that auto-optimizes runtime configs, ranks models by domain-specific benchmarks, runs multi-model pipelines, and turns any local GGUF model into a tool-using agent -- built for hardware-constrained machines.
 
 [![CI](https://github.com/AnkithMall/polymind/actions/workflows/release.yml/badge.svg)](https://github.com/AnkithMall/polymind/actions)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/version-0.1.0-orange.svg)](https://github.com/AnkithMall/polymind/releases)
+[![Release](https://img.shields.io/badge/version-0.2.0-orange.svg)](https://github.com/AnkithMall/polymind/releases)
 
 ---
 
@@ -43,6 +43,7 @@ Hardware Scan --> Model Search --> Auto-Rank --> Download
 3. **Benchmark & optimize** -- runs adaptive 4-phase benchmarks (GPU layer binary search, thread tuning, context/batch sweep) to find the fastest config per model
 4. **Domain scoring** -- evaluates models across 8 domains with 160+ test questions and 5 evaluation methods
 5. **Pipeline orchestration** -- decomposes complex prompts, assigns the best model per sub-task, schedules execution, synthesizes responses
+6. **Agent runtime** -- gives every model real tools (files, shell, Python, web, MCP) even when its chat template has no function-calling support
 
 ---
 
@@ -145,6 +146,18 @@ polymind runtime optimize -m <model_id>
 # Run interactive chat
 polymind runtime run -m <model_id>
 
+# Run the same model as an agent with tools
+polymind agent -m <model_id> "Summarize the repo and list the TODOs"
+
+# Interactive agent session (ChatGPT/Claude-Code style)
+polymind agent
+
+# Manage tools, SKILL.md packages, and MCP servers
+polymind skills list
+polymind skills agents
+polymind skills mcp add filesystem --command npx \
+  --args '["-y", "@modelcontextprotocol/server-filesystem", "."]'
+
 # Launch TUI
 polymind tui
 ```
@@ -159,6 +172,113 @@ make test             # Run tests
 make lint             # Lint code
 make format           # Format code
 make build            # Build distribution (sdist + wheel)
+```
+
+---
+
+## Agent mode
+
+`polymind agent` turns a local GGUF model into an autonomous tool user. It works with two tool-call protocols and switches automatically:
+
+| Mode | Behavior |
+|------|----------|
+| `auto` (default) | Try native OpenAI-style function calling; fall back to the text protocol if the chat template rejects tools |
+| `native` | Only native function calling |
+| `prompt` | Only text-based `<tool_call>...</tool_call>` parsing -- works with **any** chat model |
+| `off` | Plain chat, no tools |
+
+The prompt parser accepts Qwen XML, `<tool_call>` JSON, `<|python_tag|>`, Mistral `[TOOL_CALLS]`, ReAct `Action:` lines, fenced JSON, and Python-style `tool(arg="value")` calls. Malformed JSON is repaired (single quotes, trailing commas, Python literals) before giving up.
+
+### Built-in tools
+
+`read_file`, `write_file`, `edit_file`, `view_file`, `list_dir`, `search_files`, `shell`, `python_exec`, `web_fetch`, plus the `skill` loader.
+
+### Session commands
+
+Inside an interactive session:
+
+```
+/help  /tools  /skills  /mcp  /skill <name>  /clear
+/approve  /read-only  /network  /verbose  /mode auto|native|prompt|off
+/steps <n>  /history  /exit
+```
+
+Any discovered skill can be invoked directly: `/brag make a launch video`.
+
+### SKILL.md packages
+
+Claude-style instruction packages are discovered from:
+
+```
+./.agents/skills/<name>/SKILL.md
+./.polymind/skills/<name>/SKILL.md
+~/.polymind/skills/<name>/SKILL.md
+$POLYMIND_SKILLS_DIR
+```
+
+Only the name and description are injected into the system prompt (progressive disclosure). The full body is loaded on demand with the `skill` tool or `/skill`. Supporting files are loaded with `skill(name="demo", file="references/step-1.md")`.
+
+```markdown
+---
+name: repo-review
+description: Review a repository for bugs and missing tests.
+---
+
+# Repo review
+
+1. List the project files.
+2. Read the entry points.
+3. Run the test suite and report failures.
+```
+
+### MCP servers
+
+MCP tools are discovered at startup, kept in persistent sessions, and namespaced as `mcp__<server>__<tool>`.
+
+```bash
+# stdio server
+polymind skills mcp add filesystem --command npx \
+  --args '["-y", "@modelcontextprotocol/server-filesystem", "."]'
+
+# Streamable HTTP server
+polymind skills mcp add remote --url https://example.com/mcp --transport http
+
+# Legacy SSE server
+polymind skills mcp add legacy --url https://example.com/sse --transport sse
+
+polymind skills mcp list
+polymind skills mcp tools filesystem
+polymind skills mcp test filesystem
+polymind skills mcp disable filesystem
+```
+
+Servers can also be declared in `./.mcp.json` using the standard `mcpServers` format. `${ENV_VAR}` values are expanded in URLs, headers, args, and environment variables.
+
+### Approvals and sandboxing
+
+Dangerous tools are gated by permission. By default, shell, Python, filesystem writes, network access, and tools marked `requires_approval` prompt before running. `--approve` auto-approves for one session; `--read-only` disables writes, shell, and Python.
+
+The sandbox enforces allowed directories, read-only mode, blocked commands, output limits, and network policy. Configure defaults in `.polymind/polymind.yaml`:
+
+```yaml
+agent:
+  tool_mode: auto
+  max_steps: 15
+  max_observation_chars: 6000
+  read_only: false
+  network_allowed: true
+  allowed_dirs: []
+  auto_approved_skills: []
+  require_approval_for: [fs_write, shell, python, network]
+```
+
+### JSON output
+
+Use `--json` for scripting. The result includes the final response, steps, tools used, duration, and errors:
+
+```bash
+polymind agent "List the Python files" --json --approve
+polymind agent "Review README.md" --json --tool-mode prompt
 ```
 
 ---
@@ -189,8 +309,36 @@ make build            # Build distribution (sdist + wheel)
 | Command | Description |
 |---------|-------------|
 | `polymind runtime run -m <model>` | Launch interactive chat session |
+| `polymind runtime run -m <model> --agent` | Launch interactive agent session |
+| `polymind runtime run -m <model> --agent -p "..."` | Run one agent prompt |
 | `polymind runtime optimize -m <model>` | Adaptive benchmark for optimal settings |
 | `polymind runtime optimize --all` | Optimize all installed models |
+
+### Agent
+
+| Command | Description |
+|---------|-------------|
+| `polymind agent "<prompt>"` | Run one prompt with tools |
+| `polymind agent` | Interactive agent REPL |
+| `polymind agent --tool-mode prompt` | Force text tool calls (weak models) |
+| `polymind agent --approve` | Auto-approve permissions for the session |
+| `polymind agent --read-only` | Disable writes, shell, and Python |
+| `polymind agent --json` | Machine-readable result |
+
+### Skills and MCP
+
+| Command | Description |
+|---------|-------------|
+| `polymind skills list` | List tool skills and their status |
+| `polymind skills agents` | List discovered `SKILL.md` packages |
+| `polymind skills show <name>` | Show a tool or agent skill |
+| `polymind skills enable/disable <name>` | Persist tool enable/disable state |
+| `polymind skills run "<prompt>"` | Run a one-shot agent with skills |
+| `polymind skills test <name> --args '{...}'` | Execute a tool directly |
+| `polymind skills install <path>` | Install a user tool skill |
+| `polymind skills mcp add/list/remove/test` | Manage MCP servers |
+| `polymind skills mcp tools <name>` | List a server's tools |
+| `polymind skills mcp enable/disable <name>` | Toggle a server |
 
 ### Configuration
 
@@ -217,10 +365,14 @@ polymind/
     core/
       hardware/       # System detection (CPU, GPU, memory, llama.cpp)
       model/          # Search, download, rank, registry, grouping
-      runtime/        # Benchmark, optimize, interactive chat
+      runtime/        # Benchmark, optimize, chat runner
+      pipeline/       # Task decomposition, routing, orchestration
+      confidence/     # Domain scoring and artifacts
+      skills/         # Tool-calling engine, sandbox, SKILL.md, MCP
+      config.py       # polymind.yaml configuration
       paths.py        # Artifact and model path resolution
     client/
-      cli/            # Typer CLI (13 subcommands)
+      cli/            # Typer CLI (16 subcommands) + shared agent runtime
       tui/            # Textual TUI (5 screens, async workers)
 ```
 
@@ -234,6 +386,9 @@ All persistent data lives in `.polymind/`:
 | `runtime.yaml` | Per-model optimized runtime configs |
 | `registry.yaml` | Index of downloaded models |
 | `models/` | Downloaded GGUF model files |
+| `skills.yaml` | Persisted tool enable/disable state |
+| `skills/` | User-installed tool skills |
+| `mcp_servers.yaml` | Configured MCP servers |
 
 ---
 
@@ -245,6 +400,7 @@ Override defaults with environment variables:
 |----------|---------|-------------|
 | `POLYMIND_ARTIFACT_DIR` | `./.polymind/` | Artifact storage directory |
 | `POLYMIND_MODEL_DIR` | `./.polymind/models/` | Model download directory |
+| `POLYMIND_SKILLS_DIR` | -- | Extra `SKILL.md` roots (`:`-separated) |
 | `HF_TOKEN` | -- | Hugging Face auth token |
 
 ---

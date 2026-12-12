@@ -1,0 +1,200 @@
+"""CLI integration tests for agent, skills, and MCP commands."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import yaml
+from typer.testing import CliRunner
+
+from polymind.client.cli.app import app
+from polymind.core.skills.types import AgentResult
+
+runner = CliRunner()
+
+
+def _fake_result(response: str = "agent response") -> AgentResult:
+    return AgentResult(
+        response=response,
+        total_steps=1,
+        tools_used=["read_file"],
+        success=True,
+    )
+
+
+class TestTopLevelRegistration:
+    def test_agent_help(self):
+        result = runner.invoke(app, ["agent", "--help"])
+        assert result.exit_code == 0
+        assert "--tool-mode" in result.stdout
+        assert "--approve" in result.stdout
+
+    def test_skills_help_mentions_agents(self):
+        result = runner.invoke(app, ["skills", "--help"])
+        assert result.exit_code == 0
+        assert "agents" in result.stdout
+
+
+class TestRuntimeOptions:
+    def test_json_output_implies_quiet(self):
+        from polymind.client.cli.agent_runtime import AgentOptions, AgentRuntime
+
+        options = AgentOptions(json_output=True)
+        AgentRuntime(options)
+        assert options.quiet is True
+
+
+class TestAgentCommand:
+    def test_one_shot_json(self, monkeypatch):
+        captured = {}
+
+        def fake_run(prompt, options):
+            captured["prompt"] = prompt
+            captured["options"] = options
+            return _fake_result()
+
+        monkeypatch.setattr(
+            "polymind.client.cli.commands.agent.run_agent_once",
+            fake_run,
+        )
+        result = runner.invoke(
+            app,
+            ["agent", "hello", "--json", "--tool-mode", "prompt", "--max-steps", "3"],
+        )
+        assert result.exit_code == 0
+        assert captured["prompt"] == "hello"
+        assert captured["options"].tool_mode == "prompt"
+        assert captured["options"].max_steps == 3
+
+    def test_invalid_tool_mode(self):
+        result = runner.invoke(app, ["agent", "hello", "--tool-mode", "bogus"])
+        assert result.exit_code == 1
+        assert "tool-mode" in result.stdout
+
+    def test_failed_result_exits_nonzero(self, monkeypatch):
+        def fake_run(prompt, options):
+            return AgentResult(response="failed", success=False, error="Max steps reached")
+
+        monkeypatch.setattr(
+            "polymind.client.cli.commands.agent.run_agent_once",
+            fake_run,
+        )
+        result = runner.invoke(app, ["agent", "hello"])
+        assert result.exit_code == 1
+
+
+class TestSkillsRunCommand:
+    def test_skills_run_delegates(self, monkeypatch):
+        captured = {}
+
+        def fake_run(prompt, options):
+            captured["prompt"] = prompt
+            captured["model"] = options.model_id
+            return _fake_result("from skills run")
+
+        monkeypatch.setattr(
+            "polymind.client.cli.agent_runtime.run_agent_once",
+            fake_run,
+        )
+        result = runner.invoke(app, ["skills", "run", "do it", "-m", "2"])
+        assert result.exit_code == 0
+        assert captured["prompt"] == "do it"
+        assert captured["model"] == "2"
+
+
+class TestRuntimeAgentFlag:
+    def test_runtime_run_agent_delegates(self, monkeypatch):
+        captured = {}
+
+        def fake_run(prompt, options):
+            captured["prompt"] = prompt
+            captured["model"] = options.model_id
+            return _fake_result("from runtime")
+
+        monkeypatch.setattr(
+            "polymind.client.cli.agent_runtime.run_agent_once",
+            fake_run,
+        )
+        result = runner.invoke(
+            app,
+            ["runtime", "run", "-m", "1", "--agent", "--prompt", "hi"],
+        )
+        assert result.exit_code == 0
+        assert captured["prompt"] == "hi"
+        assert captured["model"] == "1"
+
+
+class TestSkillsAgentsCommand:
+    def test_discovers_skill_md(self, tmp_path, monkeypatch):
+        directory = tmp_path / ".agents" / "skills" / "demo"
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: A demo skill\n---\n\n# Demo\n"
+        )
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+
+        result = runner.invoke(app, ["skills", "agents"])
+        assert result.exit_code == 0
+        assert "demo" in result.stdout
+        assert "A demo skill" in result.stdout
+
+    def test_agents_json(self, tmp_path, monkeypatch):
+        directory = tmp_path / ".agents" / "skills" / "demo"
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: A demo skill\n---\n\nbody\n"
+        )
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+
+        result = runner.invoke(app, ["skills", "agents", "--json"])
+        assert result.exit_code == 0
+        payload = json.loads(result.stdout)
+        assert payload["skills"][0]["name"] == "demo"
+
+
+class TestMcpCli:
+    def test_add_http_server_and_toggle(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("POLYMIND_ARTIFACT_DIR", str(tmp_path))
+        monkeypatch.chdir(tmp_path)
+
+        result = runner.invoke(
+            app,
+            [
+                "skills",
+                "mcp",
+                "add",
+                "remote",
+                "--url",
+                "https://example.com/mcp",
+                "--transport",
+                "sse",
+                "--headers",
+                '{"Authorization": "Bearer token"}',
+            ],
+        )
+        assert result.exit_code == 0, result.stdout
+
+        config_path = tmp_path / "mcp_servers.yaml"
+        data = yaml.safe_load(config_path.read_text())
+        assert data["servers"]["remote"]["url"] == "https://example.com/mcp"
+        assert data["servers"]["remote"]["transport"] == "sse"
+        assert data["servers"]["remote"]["headers"]["Authorization"] == "Bearer token"
+
+        result = runner.invoke(app, ["skills", "mcp", "disable", "remote"])
+        assert result.exit_code == 0
+        data = yaml.safe_load(config_path.read_text())
+        assert data["servers"]["remote"]["enabled"] is False
+
+        result = runner.invoke(app, ["skills", "mcp", "enable", "remote"])
+        assert result.exit_code == 0
+        data = yaml.safe_load(config_path.read_text())
+        assert data["servers"]["remote"]["enabled"] is True
+
+    def test_add_requires_command_or_url(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("POLYMIND_ARTIFACT_DIR", str(tmp_path))
+        result = runner.invoke(app, ["skills", "mcp", "add", "empty"])
+        assert result.exit_code == 1
+        assert "command" in result.stdout.lower() or "url" in result.stdout.lower()

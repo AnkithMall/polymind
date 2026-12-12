@@ -58,6 +58,7 @@ class PythonExecSkill(Skill):
             validated = self.validate_params(**kwargs)
             code = validated["code"]
             timeout = validated.get("timeout", ctx.timeout_seconds) or ctx.timeout_seconds
+            workdir = str(ctx.resolve_path(ctx.working_dir))
 
             # Write code to a temp file and execute it
             with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False, dir="/tmp") as f:
@@ -71,7 +72,7 @@ class PythonExecSkill(Skill):
                     capture_output=True,
                     text=True,
                     timeout=timeout,
-                    cwd=ctx.working_dir,
+                    cwd=workdir,
                 )
                 elapsed = time.time() - start
 
