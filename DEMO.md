@@ -586,7 +586,7 @@ MCP tools are persistent for the session and namespaced (`mcp__filesystem__read_
 Long tasks eventually fill the model's context window. Polymind compacts automatically: old tool observations are stubbed first, then turns outside the recent window are replaced by a rolling summary. Preferences, decisions, goals, files, and open tasks survive the summary.
 
 ```bash
-polymind agent "Remember that this repo uses uv and ruff"
+polymind agent --session notes "Remember that this repo uses uv and ruff"
 polymind agent --continue
 ```
 
@@ -639,6 +639,21 @@ Sessions are snapshots under `.polymind/sessions/`; notes live in `.polymind/mem
 | `polymind confidence compute` | Score all models |
 | `polymind confidence compute -d <id>` | Score specific domain |
 | `polymind confidence show` | Display scores |
+
+### Agent & Memory
+
+| Command | Description |
+|---------|-------------|
+| `polymind agent "<prompt>"` | One-shot agent with tools |
+| `polymind agent` | Interactive agent REPL |
+| `polymind agent --continue` | Resume the latest session |
+| `polymind agent --session <id>` | Resume or create a named session |
+| `polymind agent --no-memory "<prompt>"` | Disable notes, recall, and compaction |
+| `polymind agent --no-persist "<prompt>"` | Do not save session state |
+| `/compact` | Force a compaction pass in the REPL |
+| `/remember <text>` | Save a durable note |
+| `/memory [query]` | List or search notes |
+| `/forget <id\|text>` | Delete a note |
 
 ### Pipeline
 
@@ -693,4 +708,6 @@ confidence/           ← scorer writes, selector reads
 domains/              ← demo seed / user creates
 models/               ← download writes, registry reads
 hardware.yaml         ← scanner writes, optimizer reads
+memory.json           ← /remember captures, recall injects
+sessions/             ← runtime saves, --continue restores
 ```

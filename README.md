@@ -428,7 +428,7 @@ polymind/
       runtime/        # Benchmark, optimize, chat runner
       pipeline/       # Task decomposition, routing, orchestration
       confidence/     # Domain scoring and artifacts
-      skills/         # Tool-calling engine, sandbox, SKILL.md, MCP
+      skills/         # Tool-calling engine, memory/compaction, sandbox, SKILL.md, MCP
       config.py       # polymind.yaml configuration
       paths.py        # Artifact and model path resolution
     client/
@@ -449,6 +449,8 @@ All persistent data lives in `.polymind/`:
 | `skills.yaml` | Persisted tool enable/disable state |
 | `skills/` | User-installed tool skills |
 | `mcp_servers.yaml` | Configured MCP servers |
+| `memory.json` | Durable agent notes (facts, preferences, decisions) |
+| `sessions/` | Resumable agent conversation snapshots |
 
 ---
 

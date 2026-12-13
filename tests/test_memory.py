@@ -208,6 +208,26 @@ class TestContextCompactor:
             if m.get("role") == "tool"
         )
 
+    def test_stubbing_below_threshold_skips_summarizer(self):
+        messages = [{"role": "system", "content": "sys"}]
+        for index in range(5):
+            messages.extend(_turn(index))
+        called: list[str] = []
+
+        def summarizer(transcript: str, max_tokens: int) -> str:
+            called.append(transcript)
+            return "summary"
+
+        compactor = ContextCompactor(MemoryConfig(preserve_turns=2, observation_keep_chars=100))
+        outcome = compactor.compact(
+            messages,
+            budget_tokens=100_000,
+            summarizer=summarizer,
+        )
+        assert outcome.method == "pruned"
+        assert outcome.observations_stubbed >= 3
+        assert called == []
+
     def test_summarizes_old_turns_and_keeps_recent(self):
         messages = [{"role": "system", "content": "sys"}]
         for index in range(6):
@@ -520,6 +540,14 @@ class TestSessionStore:
         assert store.prune(2) == 2
         assert len(store.list()) == 2
 
+    def test_delete_removes_snapshot(self, tmp_path):
+        store = SessionStore(tmp_path / "sessions")
+        store.save(SessionState(id="delete-me"))
+        assert store.load("delete-me") is not None
+        assert store.delete("delete-me")
+        assert store.load("delete-me") is None
+        assert not store.delete("delete-me")
+
     def test_corrupt_file_is_ignored(self, tmp_path):
         directory = tmp_path / "sessions"
         directory.mkdir()
@@ -669,6 +697,80 @@ class TestRuntimeMemory:
         assert saved.history[-1]["content"] == "Noted."
         assert runtime.memory_store is not None
         assert len(runtime.memory_store) == 1
+
+    def test_ask_injects_recall_and_captures_preferences(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("POLYMIND_ARTIFACT_DIR", str(tmp_path))
+        prompt = "How do I run the pytest suite? I prefer using uv."
+        messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": prompt},
+            {"role": "assistant", "content": "Use uv run pytest."},
+        ]
+
+        class RecordingAgent:
+            def __init__(self, result):
+                self.result = result
+                self.context = None
+
+            def run(self, prompt, context):
+                self.context = context
+                return self.result
+
+        runtime = AgentRuntime(AgentOptions(quiet=True))
+        runtime._memory_config = {
+            "auto_capture": True,
+            "max_memories": 100,
+            "recall_limit": 5,
+            "recall_chars": 500,
+            "max_sessions": 10,
+            "sessions": True,
+        }
+        runtime._setup_memory()
+        assert runtime.memory_store is not None
+        runtime.memory_store.add("Tests use pytest", kind="fact")
+        recorder = RecordingAgent(AgentResult(response="Use uv run pytest.", messages=messages))
+        runtime.agent = recorder
+        runtime._loaded = True
+
+        result = runtime.ask(prompt)
+        assert result.response == "Use uv run pytest."
+        assert recorder.context is not None
+        assert "Tests use pytest" in recorder.context["memory_prompt"]
+        assert runtime.history == [
+            {"role": "user", "content": prompt},
+            {"role": "assistant", "content": "Use uv run pytest."},
+        ]
+        captured = "\n".join(record.text for record in runtime.memory_store.list())
+        assert "prefers using uv" in captured
+
+    def test_slash_compact_forces_summary(self, tmp_path):
+        provider = FakeProvider([], context_window=4096, summary="rolled summary")
+        runtime = AgentRuntime(AgentOptions(quiet=True))
+        runtime.registry = _registry()
+        runtime.provider = provider
+        runtime.agent = AgentLoop(
+            provider,
+            runtime.registry,
+            _sandbox(tmp_path),
+            AgentConfig(compaction_summarize=True),
+        )
+        runtime._loaded = True
+        runtime.summary = "old summary"
+        runtime._last_messages = [
+            {"role": "system", "content": "sys"},
+            make_summary_message("old summary"),
+            {"role": "user", "content": "old request"},
+            {"role": "assistant", "content": "old answer"},
+            {"role": "user", "content": "new request"},
+            {"role": "assistant", "content": "new answer"},
+        ]
+
+        assert _handle_slash(runtime, "/compact")
+        assert runtime.summary == "rolled summary"
+        assert runtime.history[-2:] == [
+            {"role": "user", "content": "new request"},
+            {"role": "assistant", "content": "new answer"},
+        ]
 
     def test_restore_session_roundtrip(self, tmp_path, monkeypatch):
         monkeypatch.setenv("POLYMIND_ARTIFACT_DIR", str(tmp_path))
