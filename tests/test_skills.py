@@ -420,6 +420,38 @@ class TestSkillRegistry:
         assert all(t["type"] == "function" for t in tools)
 
 
+class TestYamlSkills:
+    def test_yaml_skill_discovery_skips_handler_module(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("POLYMIND_ARTIFACT_DIR", str(tmp_path))
+        skills_dir = tmp_path / "skills"
+        skills_dir.mkdir()
+        (skills_dir / "echo_manual.yaml").write_text(
+            "name: echo_manual\n"
+            "description: Echo text.\n"
+            "handler: echo_handler.py\n"
+            "params:\n"
+            "  - name: text\n"
+            "    type: string\n"
+            "    required: true\n"
+        )
+        (skills_dir / "echo_handler.py").write_text(
+            "def execute(ctx, **kwargs):\n"
+            "    from polymind.core.skills.types import SkillResult\n"
+            "    return SkillResult(success=True, output=str(kwargs.get('text', '')))\n"
+        )
+
+        registry = SkillRegistry(include_mcp=False)
+        registry.discover()
+
+        assert "echo_manual" in registry.list_names()
+        assert not any("echo_handler.py" in issue.name for issue in registry.discovery_issues)
+        result = registry.get("echo_manual").execute(
+            SkillContext(working_dir=str(tmp_path)), text="yaml-ok"
+        )
+        assert result.success
+        assert result.output == "yaml-ok"
+
+
 # ── Agent loop tests ─────────────────────────────────────
 
 

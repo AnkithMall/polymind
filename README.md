@@ -121,6 +121,9 @@ polymind --help
 polymind hardware scan
 ```
 
+For a feature-by-feature checklist with exact commands and agent prompts, see
+[MANUAL_TESTING.md](MANUAL_TESTING.md).
+
 ---
 
 ## Usage
@@ -215,7 +218,7 @@ Long sessions are compacted automatically before each model call. The agent firs
 ```bash
 polymind agent --continue                  # resume the most recent session
 polymind agent --session refactor "..."    # resume or create a named session
-polymind agent --no-persist "..."          # use memory without saving a session
+polymind agent --session scratch --no-persist "..."  # do not save this session
 polymind agent --no-memory "..."           # disable notes, recall, and compaction
 ```
 
@@ -464,6 +467,34 @@ Override defaults with environment variables:
 | `POLYMIND_MODEL_DIR` | `./.polymind/models/` | Model download directory |
 | `POLYMIND_SKILLS_DIR` | -- | Extra `SKILL.md` roots (`:`-separated) |
 | `HF_TOKEN` | -- | Hugging Face auth token |
+
+---
+
+## Releasing
+
+The `Build & Release` workflow runs on every push to `main`:
+
+1. Tests, lint, and format checks on Python 3.12 and 3.13.
+2. Builds the sdist and wheel with `uv build`.
+3. Creates tag `v<version>` and a GitHub Release.
+4. Publishes to PyPI using PyPI Trusted Publishing.
+
+Before merging a release:
+
+```bash
+# Bump the version in pyproject.toml and src/polymind/__init__.py, then:
+uv lock
+make check
+uv build
+```
+
+The release step is skipped when `v<version>` already exists. If the version
+is already on PyPI but the tag is missing, the upload fails -- always bump the
+version before merging. PyPI Trusted Publishing must be configured once for
+this repository with workflow name `release.yml`.
+
+See [MANUAL_TESTING.md](MANUAL_TESTING.md#will-merging-to-main-publish-to-pypi)
+for pre-merge checks and post-merge verification.
 
 ---
 

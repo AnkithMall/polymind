@@ -197,13 +197,40 @@ class SkillRegistry:
             self._issues.append(DiscoveryIssue("user", str(skills_dir), str(exc)))
             return
 
+        yaml_files = [item for item in items if item.is_file() and item.suffix in (".yaml", ".yml")]
+        handler_paths = self._yaml_handler_paths(yaml_files)
+
         for item in items:
             if item.is_file() and item.suffix == ".py" and not item.name.startswith("_"):
+                # Handlers referenced by YAML manifests are not standalone skills.
+                if item.resolve() in handler_paths:
+                    continue
                 self._load_skill_module(item)
             elif item.is_dir() and (item / "__init__.py").exists():
                 self._load_skill_package(item)
-            elif item.is_file() and item.suffix in (".yaml", ".yml"):
+            elif item in yaml_files:
                 self._load_skill_yaml(item)
+
+    @staticmethod
+    def _yaml_handler_paths(yaml_files: list[Path]) -> set[Path]:
+        """Resolve handler paths declared by YAML manifests."""
+        handlers: set[Path] = set()
+        for yaml_file in yaml_files:
+            try:
+                with yaml_file.open() as f:
+                    data = yaml.safe_load(f) or {}
+            except Exception:
+                continue
+            if not isinstance(data, dict):
+                continue
+            handler = data.get("handler")
+            if not handler:
+                continue
+            resolved = Path(str(handler))
+            if not resolved.is_absolute():
+                resolved = yaml_file.parent / resolved
+            handlers.add(resolved.resolve())
+        return handlers
 
     def _load_skill_module(self, path: Path) -> None:
         """Load a single-file skill from a .py file."""

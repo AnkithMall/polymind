@@ -772,6 +772,24 @@ class TestRuntimeMemory:
             {"role": "assistant", "content": "new answer"},
         ]
 
+    def test_no_persist_wins_over_explicit_session(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("POLYMIND_ARTIFACT_DIR", str(tmp_path))
+        runtime = AgentRuntime(
+            AgentOptions(
+                session_id="ephemeral",
+                persist_session=False,
+                quiet=True,
+            )
+        )
+        runtime.model = SimpleNamespace(id=1)
+        runtime._memory_config = {"sessions": True}
+        runtime.session_store = SessionStore(tmp_path / "sessions")
+        runtime._configure_persistence()
+
+        assert runtime._persist is False
+        runtime._save_session()
+        assert not (tmp_path / "sessions" / "ephemeral.json").exists()
+
     def test_restore_session_roundtrip(self, tmp_path, monkeypatch):
         monkeypatch.setenv("POLYMIND_ARTIFACT_DIR", str(tmp_path))
         store = SessionStore(tmp_path / "sessions")

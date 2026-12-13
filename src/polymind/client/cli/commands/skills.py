@@ -398,8 +398,22 @@ def install_skill(
     elif source.is_dir():
         import shutil
 
-        dest = skills_dir / source.name
-        shutil.copytree(source, dest, dirs_exist_ok=True)
+        yaml_manifests = [
+            item for item in source.iterdir() if item.is_file() and item.suffix in (".yaml", ".yml")
+        ]
+        if yaml_manifests and not (source / "__init__.py").exists():
+            # YAML manifests and their handlers must live directly in the
+            # skills directory for discovery to load them.
+            for child in source.iterdir():
+                target = skills_dir / child.name
+                if child.is_dir():
+                    shutil.copytree(child, target, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(child, target)
+            dest = skills_dir
+        else:
+            dest = skills_dir / source.name
+            shutil.copytree(source, dest, dirs_exist_ok=True)
 
     console.print(f"[green]Skill installed to {dest}[/]")
 

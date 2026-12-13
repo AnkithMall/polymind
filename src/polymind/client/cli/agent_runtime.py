@@ -189,9 +189,7 @@ class AgentRuntime:
 
     def _configure_persistence(self) -> None:
         cfg = self._memory_config
-        explicit = bool(self.options.session_id or self.options.continue_session)
-        auto = self.options.persist_session and bool(cfg.get("sessions", True))
-        self._persist = explicit or auto
+        self._persist = bool(self.options.persist_session) and bool(cfg.get("sessions", True))
         if self._persist and not self.session_id:
             model_id = str(self.model.id) if self.model is not None else ""
             self.session_id = SessionStore.generate_id(model_id)

@@ -99,6 +99,14 @@ class TestAgentCommand:
         assert captured["options"].continue_session is True
         assert captured["options"].persist_session is False
 
+        result = runner.invoke(
+            app,
+            ["agent", "hi", "--session", "work", "--no-persist"],
+        )
+        assert result.exit_code == 0
+        assert captured["options"].session_id == "work"
+        assert captured["options"].persist_session is False
+
     def test_invalid_tool_mode(self):
         result = runner.invoke(app, ["agent", "hello", "--tool-mode", "bogus"])
         assert result.exit_code == 1
@@ -185,6 +193,40 @@ class TestSkillsAgentsCommand:
         assert result.exit_code == 0
         payload = json.loads(result.stdout)
         assert payload["skills"][0]["name"] == "demo"
+
+
+class TestSkillsInstallCommand:
+    def test_install_yaml_skill_directory(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("POLYMIND_ARTIFACT_DIR", str(tmp_path))
+        source = tmp_path / "echo-skill"
+        source.mkdir()
+        (source / "echo_manual.yaml").write_text(
+            "name: echo_manual\n"
+            "description: Echo text.\n"
+            "handler: echo_handler.py\n"
+            "params:\n"
+            "  - name: text\n"
+            "    type: string\n"
+            "    required: true\n"
+        )
+        (source / "echo_handler.py").write_text(
+            "def execute(ctx, **kwargs):\n"
+            "    from polymind.core.skills.types import SkillResult\n"
+            "    return SkillResult(success=True, output=str(kwargs.get('text', '')))\n"
+        )
+
+        result = runner.invoke(app, ["skills", "install", str(source)])
+        assert result.exit_code == 0, result.stdout
+        assert (tmp_path / "skills" / "echo_manual.yaml").exists()
+        assert (tmp_path / "skills" / "echo_handler.py").exists()
+        assert not (tmp_path / "skills" / "echo-skill").exists()
+
+        result = runner.invoke(
+            app,
+            ["skills", "test", "echo_manual", "--args", '{"text":"installed-ok"}'],
+        )
+        assert result.exit_code == 0, result.stdout
+        assert "installed-ok" in result.stdout
 
 
 class TestMcpCli:
