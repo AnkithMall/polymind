@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import yaml
@@ -12,6 +13,13 @@ from polymind.client.cli.app import app
 from polymind.core.skills.types import AgentResult
 
 runner = CliRunner()
+
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def _plain(text: str) -> str:
+    """Strip ANSI styling so help assertions work with and without color."""
+    return _ANSI_ESCAPE.sub("", text)
 
 
 def _fake_result(response: str = "agent response") -> AgentResult:
@@ -27,10 +35,11 @@ class TestTopLevelRegistration:
     def test_agent_help(self):
         result = runner.invoke(app, ["agent", "--help"])
         assert result.exit_code == 0
-        assert "--tool-mode" in result.stdout
-        assert "--approve" in result.stdout
-        assert "--continue" in result.stdout
-        assert "--no-memory" in result.stdout
+        output = _plain(result.stdout)
+        assert "--tool-mode" in output
+        assert "--approve" in output
+        assert "--continue" in output
+        assert "--no-memory" in output
 
     def test_skills_help_mentions_agents(self):
         result = runner.invoke(app, ["skills", "--help"])
