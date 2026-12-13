@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,11 +21,20 @@ from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.table import Table
 
-from polymind.core.config import get_agent_config
+from polymind.core.config import get_agent_config, get_memory_config
 from polymind.core.model.registry import InstalledModel, ModelRegistry
 from polymind.core.runtime.artifact import load_runtime_config
 from polymind.core.runtime.config import default_runtime_config
 from polymind.core.skills.agent import AgentConfig, AgentLoop
+from polymind.core.skills.memory import (
+    CompactionOutcome,
+    MemoryStore,
+    SessionState,
+    SessionStore,
+    extract_history,
+    extract_summary,
+    make_summary_message,
+)
 from polymind.core.skills.provider import LlamaProvider
 from polymind.core.skills.registry import SkillRegistry
 from polymind.core.skills.sandbox import SandboxConfig, SandboxEnforcer
@@ -55,6 +65,10 @@ class AgentOptions:
     max_tokens: int = 0
     temperature: float | None = None
     extra_auto_approved: list[str] = field(default_factory=list)
+    memory: bool = True
+    session_id: str = ""
+    continue_session: bool = False
+    persist_session: bool = False
 
 
 class ApprovalManager:
@@ -103,6 +117,13 @@ class AgentRuntime:
         self.sandbox_config: SandboxConfig | None = None
         self.approvals = ApprovalManager(self.options.approve, quiet=self.options.quiet)
         self.history: list[dict[str, str]] = []
+        self.summary = ""
+        self.session_id = self.options.session_id
+        self.session_store = SessionStore()
+        self.memory_store: MemoryStore | None = None
+        self._memory_config: dict[str, Any] = {}
+        self._last_messages: list[dict[str, Any]] = []
+        self._persist = False
         self._loaded = False
 
     # ── Setup ──────────────────────────────────────────────
@@ -114,6 +135,8 @@ class AgentRuntime:
         self.model = _select_model(self.options.model_id)
         self.llm = _load_llama(self.model, quiet=self.options.quiet)
         self.provider = LlamaProvider(self.llm)
+        self._memory_config = get_memory_config()
+        self._setup_memory()
 
         if not self.options.quiet:
             console.print(
@@ -125,14 +148,60 @@ class AgentRuntime:
         self.registry.discover()
         self.sandbox_config = self._build_sandbox_config()
         self._build_agent()
+        self._restore_session()
+        self._configure_persistence()
         self._loaded = True
         return self
+
+    def _setup_memory(self) -> None:
+        cfg = self._memory_config
+        if not self.options.memory or not bool(cfg.get("enabled", True)):
+            return
+        if not bool(cfg.get("long_term", True)):
+            return
+        self.memory_store = MemoryStore(
+            max_entries=int(cfg.get("max_memories", 500)),
+            recall_limit=int(cfg.get("recall_limit", 8)),
+            recall_chars=int(cfg.get("recall_chars", 1200)),
+        )
+
+    def _restore_session(self) -> None:
+        if not (self.options.continue_session or self.options.session_id):
+            return
+
+        state = None
+        if self.options.session_id:
+            try:
+                self.session_store.path_for(self.options.session_id)
+            except ValueError as exc:
+                raise AgentSetupError(str(exc)) from exc
+            state = self.session_store.load(self.options.session_id)
+        else:
+            state = self.session_store.latest()
+
+        if state is None:
+            return
+        self.session_id = state.id
+        self.summary = state.summary
+        self.history = list(state.history)
+        if not self.options.quiet:
+            console.print(f"[dim]Resumed session:[/] {state.id} [dim]({state.turns} turn(s))[/]")
+
+    def _configure_persistence(self) -> None:
+        cfg = self._memory_config
+        explicit = bool(self.options.session_id or self.options.continue_session)
+        auto = self.options.persist_session and bool(cfg.get("sessions", True))
+        self._persist = explicit or auto
+        if self._persist and not self.session_id:
+            model_id = str(self.model.id) if self.model is not None else ""
+            self.session_id = SessionStore.generate_id(model_id)
 
     def _build_agent(self) -> None:
         if self.registry is None or self.provider is None or self.sandbox_config is None:
             raise AgentSetupError("Agent runtime is not initialized")
 
         agent_cfg = get_agent_config()
+        memory_cfg = self._memory_config or get_memory_config()
         max_steps = self.options.max_steps or int(agent_cfg.get("max_steps", 15))
         max_tokens = self.options.max_tokens or int(agent_cfg.get("max_tokens", 1024))
         temperature = (
@@ -150,6 +219,16 @@ class AgentRuntime:
             tool_mode=self._effective_tool_mode(),
             max_observation_chars=int(agent_cfg.get("max_observation_chars", 6000)),
             context_reserve_tokens=int(agent_cfg.get("context_reserve_tokens", 512)),
+            compaction_enabled=bool(memory_cfg.get("compaction", True)) and self.options.memory,
+            compaction_summarize=bool(memory_cfg.get("summarize", True)),
+            compact_threshold=float(memory_cfg.get("compact_threshold", 0.80)),
+            compact_target=float(memory_cfg.get("compact_target", 0.45)),
+            preserve_turns=int(memory_cfg.get("preserve_turns", 3)),
+            observation_keep_chars=int(memory_cfg.get("observation_keep_chars", 400)),
+            summary_max_tokens=int(memory_cfg.get("summary_max_tokens", 400)),
+            summary_input_tokens=int(memory_cfg.get("summary_input_tokens", 4096)),
+            max_summary_chars=int(memory_cfg.get("max_summary_chars", 4000)),
+            min_compact_tokens=int(memory_cfg.get("min_compact_tokens", 512)),
             approval_callback=self.approvals,
             event_callback=None if self.options.json_output else self._render_event,
             auto_approve=self.options.approve,
@@ -218,12 +297,108 @@ class AgentRuntime:
         context: dict[str, Any] = {"working_dir": self.working_dir}
         if include_history and self.history:
             context["history"] = self.history
+        if self.summary:
+            context["summary"] = self.summary
+        if self.memory_store is not None:
+            memory_prompt = self.memory_store.to_prompt(prompt)
+            if memory_prompt:
+                context["memory_prompt"] = memory_prompt
 
         result = self.agent.run(prompt, context)
-        self.history.append({"role": "user", "content": prompt})
-        if result.response:
-            self.history.append({"role": "assistant", "content": result.response})
+        self._last_messages = [dict(message) for message in result.messages]
+        self._after_turn(prompt, result)
         return result
+
+    def _after_turn(self, prompt: str, result: AgentResult) -> None:
+        summary = extract_summary(result.messages)
+        if summary:
+            self.summary = summary
+
+        extracted = extract_history(result.messages)
+        if extracted:
+            self.history = extracted
+
+        # Keep the current prompt even when the run failed before producing a
+        # final assistant message.
+        prompt_value = prompt.strip()
+        recent = self.history[-2:]
+        if not any(
+            message.get("role") == "user"
+            and str(message.get("content", "")).strip() == prompt_value
+            for message in recent
+        ):
+            self.history.append({"role": "user", "content": prompt})
+            if result.response:
+                self.history.append({"role": "assistant", "content": result.response})
+
+        if self.memory_store is not None and bool(self._memory_config.get("auto_capture", True)):
+            self.memory_store.capture(prompt)
+
+        self._save_session()
+
+    def _save_session(self) -> None:
+        if not self._persist or not self.session_id:
+            return
+        existing = self.session_store.load(self.session_id)
+        state = SessionState(
+            id=self.session_id,
+            model_id=str(self.model.id) if self.model is not None else "",
+            working_dir=self.working_dir,
+            summary=self.summary,
+            history=list(self.history),
+            created_at=existing.created_at if existing is not None else time.time(),
+        )
+        self.session_store.save(state)
+        self.session_store.prune(int(self._memory_config.get("max_sessions", 20)))
+
+    def compact(self) -> CompactionOutcome | None:
+        """Force a compaction pass over the most recent turn."""
+        if not self._loaded:
+            self.load()
+        if self.agent is None:
+            return None
+
+        if self._last_messages:
+            messages = [dict(message) for message in self._last_messages]
+        else:
+            if not self.history and not self.summary:
+                return None
+            messages = []
+            if self.summary:
+                messages.append(make_summary_message(self.summary))
+            messages.extend(
+                {"role": message["role"], "content": message["content"]} for message in self.history
+            )
+
+        outcome = self.agent.compact(messages, force=True)
+        self.summary = extract_summary(messages)
+        self.history = extract_history(messages)
+        self._last_messages = messages
+        self._save_session()
+        return outcome
+
+    def remember(self, text: str, *, kind: str = "fact"):
+        if self.memory_store is None:
+            raise AgentSetupError("Long-term memory is disabled (use --memory).")
+        return self.memory_store.remember(text, kind=kind)
+
+    def forget(self, query: str) -> int:
+        if self.memory_store is None:
+            raise AgentSetupError("Long-term memory is disabled (use --memory).")
+        return self.memory_store.forget(query)
+
+    def memories(self, limit: int = 50):
+        if self.memory_store is None:
+            return []
+        return self.memory_store.list(limit=limit)
+
+    def new_session(self) -> str:
+        self.clear()
+        model_id = str(self.model.id) if self.model is not None else ""
+        self.session_id = SessionStore.generate_id(model_id)
+        if self._persist:
+            self._save_session()
+        return self.session_id
 
     def load_skill(self, name: str, args: str = "") -> AgentResult:
         """Load a SKILL.md package and ask the agent to follow it."""
@@ -248,6 +423,8 @@ class AgentRuntime:
 
     def clear(self) -> None:
         self.history.clear()
+        self.summary = ""
+        self._last_messages = []
         if self.agent is not None:
             self.agent._session_approvals.clear()
 
@@ -277,6 +454,7 @@ class AgentRuntime:
             self.agent.sandbox.config.network_allowed = allowed
 
     def close(self) -> None:
+        self._save_session()
         if self.registry is not None:
             self.registry.close()
 
@@ -303,6 +481,16 @@ class AgentRuntime:
         elif event.type == "parse_error":
             if verbose:
                 console.print("[yellow]  ⚠ malformed tool call — retrying[/]")
+        elif event.type == "compaction":
+            method = event.data.get("method", "")
+            before = event.data.get("before_tokens", 0)
+            after = event.data.get("after_tokens", 0)
+            if verbose:
+                console.print(
+                    f"[dim]  ⚡ compacted context ({method}): {before} → {after} tokens[/]"
+                )
+            else:
+                console.print("[dim]  ⚡ context compacted[/]")
 
     def render_result(self, result: AgentResult) -> None:
         console.print()
@@ -440,6 +628,84 @@ def _handle_slash(runtime: AgentRuntime, line: str) -> bool:
     if command == "clear":
         runtime.clear()
         console.print("[dim]Conversation history cleared.[/]")
+        return True
+
+    if command == "new":
+        session_id = runtime.new_session()
+        console.print(f"[green]Started new session:[/] {session_id}")
+        return True
+
+    if command == "memory":
+        if runtime.memory_store is not None and argument:
+            records = runtime.memory_store.search(argument)
+        else:
+            records = runtime.memories()
+        if not records:
+            console.print("[yellow]No long-term memories stored.[/]")
+            console.print("[dim]Save one with: /remember <text>[/]")
+            return True
+        table = Table(show_header=True, header_style="bold")
+        table.add_column("ID", style="cyan", width=12)
+        table.add_column("Kind", width=11)
+        table.add_column("Memory", width=80)
+        for record in records[:25]:
+            table.add_row(record.id, record.kind, _preview(record.text, 100))
+        console.print(table)
+        console.print("[dim]Use /remember <text> or /forget <id|text>.[/]")
+        return True
+
+    if command == "remember":
+        if not argument:
+            console.print("[yellow]Usage: /remember <fact or preference>[/]")
+            return True
+        try:
+            record, created = runtime.remember(argument)
+        except (AgentSetupError, ValueError) as exc:
+            console.print(f"[red]{exc}[/]")
+            return True
+        action = "Saved" if created else "Updated"
+        console.print(f"[green]{action} memory[/] [dim]({record.id})[/]")
+        return True
+
+    if command == "forget":
+        if not argument:
+            console.print("[yellow]Usage: /forget <id or text>[/]")
+            return True
+        try:
+            removed = runtime.forget(argument)
+        except AgentSetupError as exc:
+            console.print(f"[red]{exc}[/]")
+            return True
+        if removed:
+            console.print(f"[green]Forgot {removed} memory record(s).[/]")
+        else:
+            console.print("[yellow]No matching memory found.[/]")
+        return True
+
+    if command == "compact":
+        outcome = runtime.compact()
+        if outcome is None:
+            console.print("[yellow]Nothing to compact yet.[/]")
+        elif outcome.compacted:
+            console.print(
+                f"[green]Compacted ({outcome.method}):[/] "
+                f"{outcome.before_tokens} → {outcome.after_tokens} tokens, "
+                f"{outcome.observations_stubbed} observation(s) stubbed"
+            )
+            if outcome.error:
+                console.print(f"[yellow]Summary fallback: {outcome.error}[/]")
+        else:
+            console.print("[dim]Context is already compact.[/]")
+        return True
+
+    if command == "session":
+        turns = len(runtime.history) // 2
+        session = runtime.session_id or "(not persisted)"
+        console.print(f"[bold]Session:[/] {session}")
+        console.print(
+            f"[dim]Turns: {turns} · summary: {len(runtime.summary)} chars · "
+            f"memory notes: {len(runtime.memories())}[/]"
+        )
         return True
 
     if command == "tools":
@@ -584,7 +850,9 @@ def _print_slash_hint(runtime: AgentRuntime) -> None:
     if skills:
         names = ", ".join(f"/{skill.name}" for skill in skills[:6])
         console.print(f"[dim]Skills: {names}[/]")
-    console.print("[dim]Try /help, /tools, /skills, /mcp, /approve[/]\n")
+    if runtime.memory_store is not None and len(runtime.memory_store):
+        console.print(f"[dim]Memory: {len(runtime.memory_store)} saved note(s)[/]")
+    console.print("[dim]Try /help, /tools, /skills, /memory, /compact, /approve[/]\n")
 
 
 def _print_slash_help() -> None:
@@ -605,7 +873,13 @@ def _print_slash_help() -> None:
         ("/network", "Toggle network access"),
         ("/verbose", "Toggle verbose tool output"),
         ("/history", "Show conversation history"),
-        ("/clear", "Clear conversation history"),
+        ("/compact", "Summarize old turns and reclaim context"),
+        ("/memory [query]", "List or search long-term memory"),
+        ("/remember <text>", "Save a fact or preference"),
+        ("/forget <id|text>", "Delete a memory record"),
+        ("/session", "Show the current session"),
+        ("/new", "Start a fresh session"),
+        ("/clear", "Clear the conversation (keep memory)"),
         ("/exit", "End the session"),
     ]
     for command, description in rows:

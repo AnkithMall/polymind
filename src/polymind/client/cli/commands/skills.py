@@ -328,6 +328,12 @@ def run_agent(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show agent reasoning steps"),
     read_only: bool = typer.Option(False, "--read-only", help="Disable write tools"),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output"),
+    memory: bool = typer.Option(
+        True,
+        "--memory/--no-memory",
+        help="Use long-term memory and context compaction.",
+    ),
+    session: str = typer.Option("", "--session", help="Resume or create a named session."),
     tool_mode: str = typer.Option(
         "",
         "--tool-mode",
@@ -357,6 +363,9 @@ def run_agent(
         read_only=read_only,
         json_output=json_output,
         tool_mode=tool_mode,
+        memory=memory,
+        session_id=session,
+        persist_session=bool(session),
     )
     try:
         result = run_agent_once(prompt, options)

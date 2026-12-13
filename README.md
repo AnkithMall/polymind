@@ -5,7 +5,7 @@ Hardware-aware local LLM toolkit that auto-optimizes runtime configs, ranks mode
 [![CI](https://github.com/AnkithMall/polymind/actions/workflows/release.yml/badge.svg)](https://github.com/AnkithMall/polymind/actions)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/version-0.2.0-orange.svg)](https://github.com/AnkithMall/polymind/releases)
+[![Release](https://img.shields.io/badge/version-0.3.0-orange.svg)](https://github.com/AnkithMall/polymind/releases)
 
 ---
 
@@ -44,6 +44,7 @@ Hardware Scan --> Model Search --> Auto-Rank --> Download
 4. **Domain scoring** -- evaluates models across 8 domains with 160+ test questions and 5 evaluation methods
 5. **Pipeline orchestration** -- decomposes complex prompts, assigns the best model per sub-task, schedules execution, synthesizes responses
 6. **Agent runtime** -- gives every model real tools (files, shell, Python, web, MCP) even when its chat template has no function-calling support
+7. **Memory & compaction** -- resumable sessions, project-local notes, and rolling summaries keep long agent runs usable without overflowing the context window
 
 ---
 
@@ -198,12 +199,67 @@ The prompt parser accepts Qwen XML, `<tool_call>` JSON, `<|python_tag|>`, Mistra
 Inside an interactive session:
 
 ```
-/help  /tools  /skills  /mcp  /skill <name>  /clear
+/help  /tools  /skills  /mcp  /skill <name>
+/compact  /memory [query]  /remember <text>  /forget <id|text>
+/session  /new  /clear  /history  /exit
 /approve  /read-only  /network  /verbose  /mode auto|native|prompt|off
-/steps <n>  /history  /exit
+/steps <n>
 ```
 
 Any discovered skill can be invoked directly: `/brag make a launch video`.
+
+### Memory and context compaction
+
+Long sessions are compacted automatically before each model call. The agent first stubs old tool output (no model call), then summarizes turns outside the recent window. Summaries roll forward, so the next compaction extends the previous one instead of re-reading the whole conversation. Native tool calls and their results are never split.
+
+```bash
+polymind agent --continue                  # resume the most recent session
+polymind agent --session refactor "..."    # resume or create a named session
+polymind agent --no-persist "..."          # use memory without saving a session
+polymind agent --no-memory "..."           # disable notes, recall, and compaction
+```
+
+Inside the REPL:
+
+```
+/compact             force a compaction pass now
+/remember Tests use pytest and uv
+/memory pytest       search saved notes
+/forget <id|text>    delete a note
+/session             show session id, turns, summary size, and notes
+/new                 start a fresh session (keeps long-term notes)
+```
+
+Long-term notes are captured only from explicit statements ("remember ...", "I prefer ...", "always/never ...", "my timezone is ..."), ranked lexically at recall time, and pinned when they are preferences or decisions. State lives under `.polymind/`:
+
+```
+.polymind/memory.json       # durable notes
+.polymind/sessions/*.json   # resumable conversation snapshots
+```
+
+Tune compaction in `.polymind/polymind.yaml`:
+
+```yaml
+agent:
+  memory:
+    enabled: true
+    compaction: true          # stub + summarize old context
+    summarize: true           # false = drop old turns without an LLM call
+    compact_threshold: 0.80   # compact at 80% of the usable context
+    compact_target: 0.45      # target size after compaction
+    preserve_turns: 3         # recent turns kept verbatim
+    observation_keep_chars: 400
+    summary_max_tokens: 400
+    summary_input_tokens: 4096
+    min_compact_tokens: 512
+    long_term: true
+    auto_capture: true
+    max_memories: 500
+    recall_limit: 8
+    recall_chars: 1200
+    sessions: true
+    max_sessions: 20
+```
 
 ### SKILL.md packages
 
@@ -323,6 +379,10 @@ polymind agent "Review README.md" --json --tool-mode prompt
 | `polymind agent --tool-mode prompt` | Force text tool calls (weak models) |
 | `polymind agent --approve` | Auto-approve permissions for the session |
 | `polymind agent --read-only` | Disable writes, shell, and Python |
+| `polymind agent --continue` | Resume the most recent session |
+| `polymind agent --session <id>` | Resume or create a named session |
+| `polymind agent --no-memory` | Disable notes, recall, and compaction |
+| `polymind agent --no-persist` | Do not save session state |
 | `polymind agent --json` | Machine-readable result |
 
 ### Skills and MCP

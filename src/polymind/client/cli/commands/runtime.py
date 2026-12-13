@@ -75,6 +75,26 @@ def run(
         "--no-mcp",
         help="Do not connect to MCP servers in agent mode.",
     ),
+    memory: bool = typer.Option(
+        True,
+        "--memory/--no-memory",
+        help="Use long-term memory and context compaction in agent mode.",
+    ),
+    session: str = typer.Option(
+        "",
+        "--session",
+        help="Resume or create a named agent session.",
+    ),
+    continue_session: bool = typer.Option(
+        False,
+        "--continue",
+        help="Resume the most recent agent session.",
+    ),
+    no_persist: bool = typer.Option(
+        False,
+        "--no-persist",
+        help="Do not save agent session state.",
+    ),
 ) -> None:
     """Run a local model for interactive testing."""
     if agent or prompt:
@@ -85,6 +105,7 @@ def run(
             run_interactive,
         )
 
+        persist = not no_persist and (continue_session or bool(session) or not prompt)
         options = AgentOptions(
             model_id=model,
             approve=approve,
@@ -92,6 +113,10 @@ def run(
             verbose=verbose,
             json_output=json_output,
             no_mcp=no_mcp,
+            memory=memory,
+            session_id=session,
+            continue_session=continue_session,
+            persist_session=persist,
         )
         try:
             if prompt:

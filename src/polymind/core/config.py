@@ -47,6 +47,26 @@ DEFAULTS = {
         ],
         "max_output_bytes": 102400,
         "timeout_seconds": 30,
+        "memory": {
+            "enabled": True,
+            "compaction": True,
+            "summarize": True,
+            "compact_threshold": 0.80,
+            "compact_target": 0.45,
+            "preserve_turns": 3,
+            "observation_keep_chars": 400,
+            "summary_max_tokens": 400,
+            "summary_input_tokens": 4096,
+            "max_summary_chars": 4000,
+            "min_compact_tokens": 512,
+            "long_term": True,
+            "auto_capture": True,
+            "max_memories": 500,
+            "recall_limit": 8,
+            "recall_chars": 1200,
+            "sessions": True,
+            "max_sessions": 20,
+        },
     },
 }
 
@@ -91,6 +111,15 @@ def get_logging_config() -> dict:
 def get_agent_config() -> dict:
     """Get the agent section, merged with defaults."""
     return load_config().get("agent", DEFAULTS["agent"])
+
+
+def get_memory_config() -> dict:
+    """Get the agent.memory section, merged with nested defaults."""
+    defaults = DEFAULTS["agent"]["memory"]
+    configured = get_agent_config().get("memory") or {}
+    if not isinstance(configured, dict):
+        configured = {}
+    return {**defaults, **configured}
 
 
 def update_agent_config(**kwargs) -> dict:

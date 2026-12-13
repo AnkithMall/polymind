@@ -1,6 +1,6 @@
 [project]
 name = "polymind-ai"
-version = "0.2.0"
+version = "0.3.0"
 description = "Hardware-aware local LLM toolkit with auto-optimization, domain scoring, and multi-model pipelines"
 readme = "README.md"
 authors = [

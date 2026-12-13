@@ -29,6 +29,8 @@ class TestTopLevelRegistration:
         assert result.exit_code == 0
         assert "--tool-mode" in result.stdout
         assert "--approve" in result.stdout
+        assert "--continue" in result.stdout
+        assert "--no-memory" in result.stdout
 
     def test_skills_help_mentions_agents(self):
         result = runner.invoke(app, ["skills", "--help"])
@@ -66,6 +68,36 @@ class TestAgentCommand:
         assert captured["prompt"] == "hello"
         assert captured["options"].tool_mode == "prompt"
         assert captured["options"].max_steps == 3
+        assert captured["options"].persist_session is False
+
+    def test_session_options_are_forwarded(self, monkeypatch):
+        captured = {}
+
+        def fake_run(prompt, options):
+            captured["options"] = options
+            return _fake_result()
+
+        monkeypatch.setattr(
+            "polymind.client.cli.commands.agent.run_agent_once",
+            fake_run,
+        )
+        result = runner.invoke(
+            app,
+            ["agent", "hi", "--session", "work", "--no-memory"],
+        )
+        assert result.exit_code == 0
+        options = captured["options"]
+        assert options.session_id == "work"
+        assert options.persist_session is True
+        assert options.memory is False
+
+        result = runner.invoke(
+            app,
+            ["agent", "hi", "--continue", "--no-persist"],
+        )
+        assert result.exit_code == 0
+        assert captured["options"].continue_session is True
+        assert captured["options"].persist_session is False
 
     def test_invalid_tool_mode(self):
         result = runner.invoke(app, ["agent", "hello", "--tool-mode", "bogus"])

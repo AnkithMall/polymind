@@ -18,6 +18,14 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from polymind.core.skills.memory import (
+    COMPACTION_SYSTEM_PROMPT,
+    CompactionOutcome,
+    ContextCompactor,
+    MemoryConfig,
+    TokenEstimator,
+    make_summary_message,
+)
 from polymind.core.skills.parser import ToolCallParser, _safe_json_loads, parse_tool_calls
 from polymind.core.skills.prompt import (
     build_system_prompt,
@@ -75,11 +83,42 @@ class AgentConfig:
     auto_approve: bool = False
     system_prompt: str = ""
 
+    # Memory and context compaction
+    compaction_enabled: bool = True
+    compaction_summarize: bool = True
+    compact_threshold: float = 0.80
+    compact_target: float = 0.45
+    preserve_turns: int = 3
+    observation_keep_chars: int = 400
+    summary_max_tokens: int = 400
+    summary_input_tokens: int = 4096
+    max_summary_chars: int = 4000
+    min_compact_tokens: int = 512
+
     def __post_init__(self) -> None:
         try:
             self.tool_mode = ToolMode(self.tool_mode).value
         except ValueError:
             self.tool_mode = ToolMode.AUTO.value
+
+        memory = MemoryConfig(
+            compact_threshold=self.compact_threshold,
+            compact_target=self.compact_target,
+            preserve_turns=self.preserve_turns,
+            observation_keep_chars=self.observation_keep_chars,
+            summary_max_tokens=self.summary_max_tokens,
+            summary_input_tokens=self.summary_input_tokens,
+            max_summary_chars=self.max_summary_chars,
+            min_compact_tokens=self.min_compact_tokens,
+        )
+        self.compact_threshold = memory.compact_threshold
+        self.compact_target = memory.compact_target
+        self.preserve_turns = memory.preserve_turns
+        self.observation_keep_chars = memory.observation_keep_chars
+        self.summary_max_tokens = memory.summary_max_tokens
+        self.summary_input_tokens = memory.summary_input_tokens
+        self.max_summary_chars = memory.max_summary_chars
+        self.min_compact_tokens = memory.min_compact_tokens
 
 
 class AgentLoop:
@@ -99,6 +138,21 @@ class AgentLoop:
         self._parser = ToolCallParser()
         self._session_approvals: set[str] = set()
         self._cancelled = False
+        self._tokens = TokenEstimator()
+        self._tool_tokens = 0
+        self._compactor = ContextCompactor(
+            MemoryConfig(
+                compact_threshold=self.config.compact_threshold,
+                compact_target=self.config.compact_target,
+                preserve_turns=self.config.preserve_turns,
+                observation_keep_chars=self.config.observation_keep_chars,
+                summary_max_tokens=self.config.summary_max_tokens,
+                summary_input_tokens=self.config.summary_input_tokens,
+                max_summary_chars=self.config.max_summary_chars,
+                min_compact_tokens=self.config.min_compact_tokens,
+            ),
+            estimator=self._tokens,
+        )
 
     # ── Public API ─────────────────────────────────────────
 
@@ -126,7 +180,19 @@ class AgentLoop:
             )
         )
 
+        memory_prompt = str(context.get("memory_prompt") or "").strip()
+        if memory_prompt:
+            system_prompt = (
+                f"{system_prompt}\n\n## Long-term memory\n"
+                "The following notes were saved in earlier sessions. Use them when relevant, "
+                "but verify anything that may be stale.\n"
+                f"{memory_prompt}"
+            )
+
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+        summary = str(context.get("summary") or "").strip()
+        if summary:
+            messages.append(make_summary_message(summary))
         history = context.get("history") or []
         for message in history:
             if not isinstance(message, dict):
@@ -140,6 +206,11 @@ class AgentLoop:
         tools = None
         if mode in (ToolMode.AUTO, ToolMode.NATIVE):
             tools = self.registry.to_openai_tools() or None
+        self._tool_tokens = (
+            self._tokens.count_text(json.dumps(tools, ensure_ascii=False, default=str))
+            if tools
+            else 0
+        )
 
         steps: list[AgentStep] = []
         tools_used: list[str] = []
@@ -164,7 +235,7 @@ class AgentLoop:
             steps.append(step)
             self._emit("thinking", step_number)
 
-            self._trim_messages(messages)
+            self._compact_messages(messages, step_number)
             try:
                 response = self.provider.complete(
                     messages=messages,
@@ -555,33 +626,52 @@ class AgentLoop:
 
     # ── Context management ─────────────────────────────────
 
-    def _trim_messages(self, messages: list[dict[str, Any]]) -> None:
-        """Keep the prompt inside the model context window."""
-        max_observation = max(500, int(self.config.max_observation_chars))
-        for index, message in enumerate(messages):
-            if index <= 1:
-                continue  # system prompt and the original task
-            content = message.get("content")
-            if isinstance(content, str) and len(content) > max_observation:
-                message["content"] = (
-                    content[:max_observation].rstrip()
-                    + f"\n... [truncated {len(content) - max_observation} chars]"
-                )
+    def compact(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        force: bool = True,
+    ) -> CompactionOutcome:
+        """Compact ``messages`` in place (public hook used by ``/compact``)."""
+        return self._compactor.compact(
+            messages,
+            budget_tokens=self._context_budget_tokens(),
+            summarizer=self._summarize if self.config.compaction_summarize else None,
+            force=force,
+        )
 
-        budget = self._context_budget_tokens()
-        if budget <= 0:
+    def _compact_messages(
+        self,
+        messages: list[dict[str, Any]],
+        step_number: int = 0,
+    ) -> None:
+        if not self.config.compaction_enabled:
             return
+        outcome = self._compactor.compact(
+            messages,
+            budget_tokens=self._context_budget_tokens(),
+            summarizer=self._summarize if self.config.compaction_summarize else None,
+        )
+        if outcome.compacted:
+            self._emit("compaction", step_number, **outcome.to_dict())
 
-        # Drop the oldest non-system, non-first-user messages until it fits.
-        while _estimate_tokens(messages) > budget and len(messages) > 4:
-            removed = False
-            for index in range(2, len(messages) - 1):
-                if messages[index].get("role") in ("user", "assistant", "tool"):
-                    del messages[index]
-                    removed = True
-                    break
-            if not removed:
-                break
+    def _summarize(self, transcript: str, max_tokens: int) -> str:
+        """Ask the active model for a rolling summary."""
+        response = self.provider.complete(
+            messages=[
+                {"role": "system", "content": COMPACTION_SYSTEM_PROMPT},
+                {"role": "user", "content": transcript},
+            ],
+            tools=None,
+            temperature=0.0,
+            max_tokens=max_tokens,
+        )
+        content, _ = _read_response(response)
+        return content
+
+    def _trim_messages(self, messages: list[dict[str, Any]]) -> None:
+        """Backward-compatible alias for the old trim hook."""
+        self._compact_messages(messages)
 
     def _context_budget_tokens(self) -> int:
         window = 0
@@ -595,7 +685,12 @@ class AgentLoop:
                 window = 0
         if window <= 0:
             return 0
-        budget = window - max(256, self.config.context_reserve_tokens) - self.config.max_tokens
+        budget = (
+            window
+            - max(256, self.config.context_reserve_tokens)
+            - self.config.max_tokens
+            - self._tool_tokens
+        )
         return max(512, budget)
 
     def _format_observation(self, result: SkillResult) -> str:
@@ -757,14 +852,6 @@ def _looks_like_failed_call(content: str) -> bool:
         marker in lowered
         for marker in ("<tool_call", "<|tool_call|>", "<function=", "[tool_calls]", "action:")
     )
-
-
-def _estimate_tokens(messages: list[dict[str, Any]]) -> int:
-    total_chars = 0
-    for message in messages:
-        total_chars += len(str(message.get("content", "")))
-        total_chars += len(str(message.get("tool_calls", "")))
-    return max(1, total_chars // 4)
 
 
 def _suggest_name(name: str, available: list[str]) -> str:

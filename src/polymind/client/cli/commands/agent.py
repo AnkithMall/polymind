@@ -58,6 +58,26 @@ def agent(
         "--no-mcp",
         help="Do not connect to configured MCP servers.",
     ),
+    memory: bool = typer.Option(
+        True,
+        "--memory/--no-memory",
+        help="Use long-term memory and context compaction.",
+    ),
+    session: str = typer.Option(
+        "",
+        "--session",
+        help="Resume or create a named session.",
+    ),
+    continue_session: bool = typer.Option(
+        False,
+        "--continue",
+        help="Resume the most recent session.",
+    ),
+    no_persist: bool = typer.Option(
+        False,
+        "--no-persist",
+        help="Do not save session state to disk.",
+    ),
     verbose: bool = typer.Option(
         False,
         "--verbose",
@@ -90,6 +110,10 @@ def agent(
         polymind agent --model 2 --tool-mode prompt --read-only
 
         polymind agent   # interactive session with /help, /tools, /skills
+
+        polymind agent --continue   # resume the last session
+
+        polymind agent "List the tests" --no-memory --no-persist
     """
     if tool_mode:
         try:
@@ -98,6 +122,7 @@ def agent(
             console.print("[red]--tool-mode must be auto, native, prompt, or off[/]")
             raise typer.Exit(code=1)
 
+    persist = not no_persist and (continue_session or bool(session) or prompt is None)
     options = AgentOptions(
         model_id=model,
         working_dir=working_dir,
@@ -109,6 +134,10 @@ def agent(
         no_mcp=no_mcp,
         verbose=verbose,
         json_output=json_output,
+        memory=memory,
+        session_id=session,
+        continue_session=continue_session,
+        persist_session=persist,
     )
 
     if prompt is None:

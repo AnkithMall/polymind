@@ -535,7 +535,7 @@ Allow? [y]es / [n]o / [a]lways: y
 Response: Updated the README examples...
 ```
 
-Session commands: `/tools`, `/skills`, `/mcp`, `/approve`, `/read-only`, `/mode prompt`, `/clear`, `/exit`.
+Session commands: `/tools`, `/skills`, `/mcp`, `/approve`, `/read-only`, `/mode prompt`, `/compact`, `/memory`, `/remember`, `/session`, `/new`, `/clear`, `/exit`.
 
 ### Step 3: Force prompt mode for a weak model
 
@@ -580,6 +580,29 @@ polymind agent "Use the filesystem MCP tools to find TODO comments"
 ```
 
 MCP tools are persistent for the session and namespaced (`mcp__filesystem__read_file`) so servers cannot collide with built-ins. HTTP and SSE servers use `--url` plus `--transport http|sse`.
+
+### Step 6: Memory and context compaction
+
+Long tasks eventually fill the model's context window. Polymind compacts automatically: old tool observations are stubbed first, then turns outside the recent window are replaced by a rolling summary. Preferences, decisions, goals, files, and open tasks survive the summary.
+
+```bash
+polymind agent "Remember that this repo uses uv and ruff"
+polymind agent --continue
+```
+
+```
+you › /memory uv
+  ┌──────────┬────────────┬─────────────────────────────────────┐
+  │ ID       │ Kind       │ Memory                              │
+  ├──────────┼────────────┼─────────────────────────────────────┤
+  │ 8f2a1c   │ fact       │ this repo uses uv and ruff          │
+  └──────────┴────────────┴─────────────────────────────────────┘
+
+you › /compact
+Compacted (summarized): 18432 → 6210 tokens, 14 observation(s) stubbed
+```
+
+Sessions are snapshots under `.polymind/sessions/`; notes live in `.polymind/memory.json`. Use `--no-persist` for a throwaway run or `--no-memory` to disable notes, recall, and compaction entirely.
 
 ---
 

@@ -396,7 +396,12 @@ class TestAgentLimitsAndHistory:
             [{"choices": [{"message": {"content": "ok"}}]}],
             context_window=2600,
         )
-        agent = AgentLoop(provider, _registry(), _sandbox(tmp_path))
+        agent = AgentLoop(
+            provider,
+            _registry(),
+            _sandbox(tmp_path),
+            AgentConfig(compaction_summarize=False),
+        )
         history = [
             {"role": "user", "content": "first message"},
             {"role": "assistant", "content": "middle-marker one " + filler},
@@ -413,8 +418,6 @@ class TestAgentLimitsAndHistory:
         joined = "\n".join(sent)
         assert "new task" in joined
         assert "middle-marker" not in joined
-        # system prompt, first history, recent history, and the new task survive.
-        assert len(sent) == 4
 
     def test_tool_mode_off(self, tmp_path):
         provider = FakeProvider([{"choices": [{"message": {"content": "plain"}}]}])
