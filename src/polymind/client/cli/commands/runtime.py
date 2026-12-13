@@ -37,8 +37,99 @@ def run(
         "-m",
         help="Model ID (number), filename, or repository ID.",
     ),
+    agent: bool = typer.Option(
+        False,
+        "--agent",
+        help="Run the agent loop with tools instead of a plain chat.",
+    ),
+    prompt: str = typer.Option(
+        "",
+        "--prompt",
+        "-p",
+        help="Run one agent prompt and exit (implies --agent).",
+    ),
+    approve: bool = typer.Option(
+        False,
+        "--approve",
+        "-y",
+        help="Auto-approve agent tool permissions.",
+    ),
+    read_only: bool = typer.Option(
+        False,
+        "--read-only",
+        help="Disable write tools in agent mode.",
+    ),
+    verbose: bool = typer.Option(
+        False,
+        "--verbose",
+        "-v",
+        help="Show agent steps and tool output.",
+    ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit JSON in agent mode.",
+    ),
+    no_mcp: bool = typer.Option(
+        False,
+        "--no-mcp",
+        help="Do not connect to MCP servers in agent mode.",
+    ),
+    memory: bool = typer.Option(
+        True,
+        "--memory/--no-memory",
+        help="Use long-term memory and context compaction in agent mode.",
+    ),
+    session: str = typer.Option(
+        "",
+        "--session",
+        help="Resume or create a named agent session.",
+    ),
+    continue_session: bool = typer.Option(
+        False,
+        "--continue",
+        help="Resume the most recent agent session.",
+    ),
+    no_persist: bool = typer.Option(
+        False,
+        "--no-persist",
+        help="Do not save agent session state.",
+    ),
 ) -> None:
     """Run a local model for interactive testing."""
+    if agent or prompt:
+        from polymind.client.cli.agent_runtime import (
+            AgentOptions,
+            AgentSetupError,
+            run_agent_once,
+            run_interactive,
+        )
+
+        persist = not no_persist and (continue_session or bool(session) or not prompt)
+        options = AgentOptions(
+            model_id=model,
+            approve=approve,
+            read_only=read_only,
+            verbose=verbose,
+            json_output=json_output,
+            no_mcp=no_mcp,
+            memory=memory,
+            session_id=session,
+            continue_session=continue_session,
+            persist_session=persist,
+        )
+        try:
+            if prompt:
+                result = run_agent_once(prompt, options)
+                if not result.success and not json_output:
+                    raise typer.Exit(code=1)
+            else:
+                run_interactive(options)
+        except AgentSetupError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1)
+        return
+
     registry = ModelRegistry()
     models = registry.load()
 

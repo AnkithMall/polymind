@@ -497,6 +497,115 @@ Assistant: TCP (Transmission Control Protocol) and UDP (User Datagram Protocol).
 
 ---
 
+## Demo 3: Agent Mode (Tools, Skills, MCP)
+
+> The agent loop works with models that support native function calling **and** models whose chat templates do not.
+
+### Step 1: One-shot agent
+
+```bash
+polymind agent "List the Python files under src/ and summarize what each package does"
+```
+
+The model receives tool descriptions, calls `list_dir` / `read_file`, observes the results, and finishes with a summary. Tool calls are shown as they happen:
+
+```
+  ⚙ step 1: list_dir({"path": "src/polymind"})
+  ✓
+  ⚙ step 2: list_dir({"path": "src/polymind/core"})
+  ✓
+  ⚙ step 3: read_file({"path": "src/polymind/core/skills/agent.py"})
+  ✓
+```
+
+### Step 2: Interactive session
+
+```bash
+polymind agent -m 2
+```
+
+```
+you › inspect README.md and fix stale command examples
+  ⚙ step 1: read_file({"path": "README.md"})
+  ✓
+  ⚙ step 2: edit_file({"path": "README.md", ...})
+  ⚠  Tool 'edit_file' requests fs_write permission.
+Allow? [y]es / [n]o / [a]lways: y
+  ✓
+Response: Updated the README examples...
+```
+
+Session commands: `/tools`, `/skills`, `/mcp`, `/approve`, `/read-only`, `/mode prompt`, `/compact`, `/memory`, `/remember`, `/session`, `/new`, `/clear`, `/exit`.
+
+### Step 3: Force prompt mode for a weak model
+
+If a model has no function-calling chat template, use the text protocol explicitly:
+
+```bash
+polymind agent --tool-mode prompt "Read pyproject.toml and list the dependencies"
+```
+
+`auto` (the default) already falls back automatically when native tools are rejected.
+
+### Step 4: Load a SKILL.md package
+
+```bash
+mkdir -p .agents/skills/repo-review
+cat > .agents/skills/repo-review/SKILL.md <<'EOF'
+---
+name: repo-review
+description: Review a repository for bugs, missing tests, and risky changes.
+---
+
+1. List the project structure.
+2. Read the main entry points.
+3. Run the test suite.
+4. Report findings with file paths and line numbers.
+EOF
+
+polymind agent
+you › /skills
+you › /repo-review Review the skills subsystem
+```
+
+### Step 5: Add an MCP server
+
+```bash
+polymind skills mcp add filesystem \
+  --command npx \
+  --args '["-y", "@modelcontextprotocol/server-filesystem", "."]'
+
+polymind skills mcp test filesystem
+polymind agent "Use the filesystem MCP tools to find TODO comments"
+```
+
+MCP tools are persistent for the session and namespaced (`mcp__filesystem__read_file`) so servers cannot collide with built-ins. HTTP and SSE servers use `--url` plus `--transport http|sse`.
+
+### Step 6: Memory and context compaction
+
+Long tasks eventually fill the model's context window. Polymind compacts automatically: old tool observations are stubbed first, then turns outside the recent window are replaced by a rolling summary. Preferences, decisions, goals, files, and open tasks survive the summary.
+
+```bash
+polymind agent --session notes "Remember that this repo uses uv and ruff"
+polymind agent --continue
+```
+
+```
+you › /memory uv
+  ┌──────────┬────────────┬─────────────────────────────────────┐
+  │ ID       │ Kind       │ Memory                              │
+  ├──────────┼────────────┼─────────────────────────────────────┤
+  │ 8f2a1c   │ fact       │ this repo uses uv and ruff          │
+  └──────────┴────────────┴─────────────────────────────────────┘
+
+you › /compact
+Compacted (summarized): 18432 → 6210 tokens, 14 observation(s) stubbed
+```
+
+Sessions are snapshots under `.polymind/sessions/`; notes live in `.polymind/memory.json`. Use `--no-persist` for a throwaway run or `--no-memory` to disable notes, recall, and compaction entirely.
+
+---
+
 ## Quick Reference
 
 ### Model Management
@@ -530,6 +639,21 @@ Assistant: TCP (Transmission Control Protocol) and UDP (User Datagram Protocol).
 | `polymind confidence compute` | Score all models |
 | `polymind confidence compute -d <id>` | Score specific domain |
 | `polymind confidence show` | Display scores |
+
+### Agent & Memory
+
+| Command | Description |
+|---------|-------------|
+| `polymind agent "<prompt>"` | One-shot agent with tools |
+| `polymind agent` | Interactive agent REPL |
+| `polymind agent --continue` | Resume the latest session |
+| `polymind agent --session <id>` | Resume or create a named session |
+| `polymind agent --no-memory "<prompt>"` | Disable notes, recall, and compaction |
+| `polymind agent --no-persist "<prompt>"` | Do not save session state |
+| `/compact` | Force a compaction pass in the REPL |
+| `/remember <text>` | Save a durable note |
+| `/memory [query]` | List or search notes |
+| `/forget <id\|text>` | Delete a note |
 
 ### Pipeline
 
@@ -584,4 +708,6 @@ confidence/           ← scorer writes, selector reads
 domains/              ← demo seed / user creates
 models/               ← download writes, registry reads
 hardware.yaml         ← scanner writes, optimizer reads
+memory.json           ← /remember captures, recall injects
+sessions/             ← runtime saves, --continue restores
 ```

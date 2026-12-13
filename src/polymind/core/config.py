@@ -24,6 +24,50 @@ DEFAULTS = {
         "max_retries": 1,
         "min_task_score": 0.5,
     },
+    "agent": {
+        "max_steps": 15,
+        "max_tool_calls_per_step": 5,
+        "max_tokens": 1024,
+        "temperature": 0.2,
+        "tool_mode": "auto",
+        "max_observation_chars": 6000,
+        "context_reserve_tokens": 512,
+        "read_only": False,
+        "network_allowed": True,
+        "sandbox_policy": "basic",
+        "allowed_dirs": [],
+        "auto_approved_skills": [],
+        "require_approval_for": ["fs_write", "shell", "python", "network"],
+        "blocked_commands": [
+            "rm -rf /",
+            "mkfs",
+            "dd if=",
+            ":(){:|:&};:",
+            "chmod -R 777 /",
+        ],
+        "max_output_bytes": 102400,
+        "timeout_seconds": 30,
+        "memory": {
+            "enabled": True,
+            "compaction": True,
+            "summarize": True,
+            "compact_threshold": 0.80,
+            "compact_target": 0.45,
+            "preserve_turns": 3,
+            "observation_keep_chars": 400,
+            "summary_max_tokens": 400,
+            "summary_input_tokens": 4096,
+            "max_summary_chars": 4000,
+            "min_compact_tokens": 512,
+            "long_term": True,
+            "auto_capture": True,
+            "max_memories": 500,
+            "recall_limit": 8,
+            "recall_chars": 1200,
+            "sessions": True,
+            "max_sessions": 20,
+        },
+    },
 }
 
 
@@ -62,6 +106,30 @@ def save_config(cfg: dict) -> Path:
 def get_logging_config() -> dict:
     """Get just the logging section of the config."""
     return load_config().get("logging", DEFAULTS["logging"])
+
+
+def get_agent_config() -> dict:
+    """Get the agent section, merged with defaults."""
+    return load_config().get("agent", DEFAULTS["agent"])
+
+
+def get_memory_config() -> dict:
+    """Get the agent.memory section, merged with nested defaults."""
+    defaults = DEFAULTS["agent"]["memory"]
+    configured = get_agent_config().get("memory") or {}
+    if not isinstance(configured, dict):
+        configured = {}
+    return {**defaults, **configured}
+
+
+def update_agent_config(**kwargs) -> dict:
+    """Update agent config keys and save."""
+    cfg = load_config()
+    agent_cfg = {**DEFAULTS["agent"], **cfg.get("agent", {})}
+    agent_cfg.update(kwargs)
+    cfg["agent"] = agent_cfg
+    save_config(cfg)
+    return agent_cfg
 
 
 def update_logging_config(**kwargs) -> dict:
