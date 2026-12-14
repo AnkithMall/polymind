@@ -5,7 +5,7 @@ Hardware-aware local LLM toolkit that auto-optimizes runtime configs, ranks mode
 [![CI](https://github.com/AnkithMall/polymind/actions/workflows/release.yml/badge.svg)](https://github.com/AnkithMall/polymind/actions)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/version-0.3.0-orange.svg)](https://github.com/AnkithMall/polymind/releases)
+[![Release](https://img.shields.io/badge/version-0.4.0-orange.svg)](https://github.com/AnkithMall/polymind/releases)
 
 ---
 
@@ -170,18 +170,22 @@ polymind skills agents
 polymind skills mcp add filesystem --command npx \
   --args '["-y", "@modelcontextprotocol/server-filesystem", "."]'
 
-# Launch the Python/Textual TUI
+# Launch the Python/Textual TUI (included in the base install)
 polymind tui
 
-# Launch the Rust/ratatui TUI (from the repository root)
-make tui-rs
+# Install and launch the Rust/ratatui TUI
+curl -fsSL https://raw.githubusercontent.com/AnkithMall/polymind/main/tui-rs/install.sh | sh
+polymind-tui
 ```
 
 ### Make targets
 
 ```bash
 make tui              # Launch the Python/Textual TUI
-make tui-rs           # Launch the Rust/ratatui TUI
+make tui-rs           # Run the Rust TUI from source
+make tui-rs-install   # Install the polymind-tui command (~/.local/bin)
+make tui-rs-upgrade   # Upgrade the installed polymind-tui command
+make tui-rs-uninstall # Remove the installed polymind-tui command
 make tui-rs-build     # Build the Rust TUI release binary
 make tui-rs-check     # Run cargo fmt --check + clippy
 make tui-rs-test      # Run Rust tests
@@ -431,9 +435,52 @@ polymind agent "Review README.md" --json --tool-mode prompt
 
 ### TUI
 
-`polymind tui` launches a full-screen terminal UI built with Textual. It covers
-the same feature surface as the CLI and runs long operations in worker threads
-so the interface stays responsive.
+Polymind ships two full-screen frontends over the same backend and feature set:
+
+| Client | Launch | Installation |
+|--------|--------|--------------|
+| Python/Textual | `polymind tui` | Included in the normal `polymind-ai` install |
+| Rust/ratatui | `polymind-tui` | One-line installer (prebuilt binary or source fallback) |
+
+Both cover the same CLI surface, run long operations off the UI thread, and
+share the core approval and sandbox behavior.
+
+#### Python/Textual install
+
+```bash
+pip install polymind-ai      # install
+pip install -U polymind-ai   # upgrade
+pip uninstall polymind-ai    # uninstall the Python frontend and CLI
+```
+
+Launch it with `polymind tui`.
+
+#### Rust/ratatui install
+
+```bash
+# Install
+curl -fsSL https://raw.githubusercontent.com/AnkithMall/polymind/main/tui-rs/install.sh | sh
+
+# Upgrade
+curl -fsSL https://raw.githubusercontent.com/AnkithMall/polymind/main/tui-rs/install.sh | sh
+
+# Uninstall
+curl -fsSL https://raw.githubusercontent.com/AnkithMall/polymind/main/tui-rs/install.sh | sh -s -- uninstall
+```
+
+Launch it with `polymind-tui`. The Rust TUI is a native frontend, so it still
+needs the Python backend: install or upgrade `polymind-ai` first for the full
+feature set. The installer downloads the matching release binary for Linux,
+macOS, or Windows (Git Bash) when one is available. If no prebuilt binary
+matches the platform, it falls back to building from source, which requires
+Rust (`rustup.rs`). Install to a different prefix with
+`POLYMIND_TUI_PREFIX=/usr/local`. From a checkout, use
+`./tui-rs/install.sh install`, `upgrade`, or `uninstall`.
+
+`polymind-tui` finds the Python backend through `POLYMIND_BIN`, then an
+installed `polymind` on `PATH`, then `uv run polymind` inside a source
+checkout. Use `POLYMIND_BIN=/path/to/polymind polymind-tui` to select one
+explicitly.
 
 | Key | Screen | Coverage |
 |-----|--------|----------|
@@ -446,14 +493,14 @@ so the interface stays responsive.
 | `7` | Library | Domain/category CRUD + clone/import/export, suite and question CRUD |
 | `8` | Config | Overview, get/set, logging settings, pipeline settings |
 | `9` | Skills | Tool skills, SKILL.md packages, MCP servers, test/install/toggle |
-| `0` | Agent | Chat with model/tool-mode/max-step/network/MCP/memory/session controls |
+| `0` | Agent | Chat plus model/tool-mode/max-step/network/MCP/memory/session controls; sensitive tools require approval |
 | `D` | Diagnostics | Doctor checks, demo seed/reset, capability matrix |
 | `C` | Console | Run any non-interactive `polymind` command |
 
 Global keys: `?`/`F1` for help, `q` to quit. Confirmation, form, detail, and
 approval dialogs are reused across screens.
 
-#### Rust frontend (ratatui)
+#### Rust frontend internals
 
 `tui-rs/` contains a second, native frontend built with `ratatui` and
 `crossterm`. It exposes the same 12 screens, tabs, forms, confirmations, detail
@@ -462,23 +509,33 @@ thin client over the existing `CoreBackend` through a hidden local JSON bridge
 (`polymind tui-api serve`). The bridge is not listed in the public CLI help.
 
 ```bash
-# From the repository root (uses `uv run polymind` automatically)
+# Development from a checkout
 make tui-rs
-
-# Build a standalone binary
 make tui-rs-build
 ./tui-rs/target/release/polymind-tui
 
+# Or install the command
+make tui-rs-install
+polymind-tui
+
 # Point the frontend at a specific installation or checkout
-POLYMIND_BIN="uv run polymind" ./tui-rs/target/release/polymind-tui
-POLYMIND_BIN=/usr/local/bin/polymind ./tui-rs/target/release/polymind-tui
+POLYMIND_BIN="uv run polymind" polymind-tui
+POLYMIND_BIN=/usr/local/bin/polymind polymind-tui
 ```
 
 The Rust worker keeps one backend child process alive and sends
 newline-delimited JSON batches, so startup happens once and long operations do
 not block rendering. See [`tui-rs/README.md`](tui-rs/README.md) for controls,
-architecture, and the protocol. Agent tool calls are auto-approved in both
-frontends; enable read-only mode in the Agent options to block writes.
+architecture, and the protocol.
+
+#### Agent approvals
+
+Sensitive tools — shell commands, Python execution, and network access — ask
+for approval before running. File writes inside the agent's working directory
+are allowed; writes outside it ask first. Approval dialogs offer **Allow once**,
+**Always allow** (for the rest of the session), and **Deny**. Read-only mode
+blocks writes, shell, and Python entirely. The same policy applies to the
+Python TUI, the Rust TUI, and the JSON bridge.
 
 ---
 

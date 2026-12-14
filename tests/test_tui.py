@@ -717,6 +717,39 @@ def test_agent_chat_options_and_clear():
     run(body())
 
 
+def test_agent_tool_calls_prompt_for_approval():
+    async def body() -> None:
+        class ApprovalBackend(DummyBackend):
+            def __init__(self) -> None:
+                super().__init__()
+                self.decisions: list[object] = []
+
+            def agent_ask(self, prompt, options=None):
+                self._record("agent_ask", prompt, options or {})
+                assert self.approval_handler is not None
+                decision = self.approval_handler(
+                    "write_file", "fs_write", {"path": "/tmp/outside.txt"}
+                )
+                self.decisions.append(decision)
+                return f"decision={decision}"
+
+        backend = ApprovalBackend()
+        app = PolymindApp(backend=backend)
+        async with app.run_test(size=(180, 60)) as pilot:
+            await pilot.pause()
+            app.show_page("agent")
+            await pilot.pause()
+            app.query_one("#agent-prompt", Input).value = "write a file"
+            await pilot.click("#agent-send")
+            await wait_until(lambda: isinstance(app.screen, ApprovalModal))
+            assert "write_file" in str(app.screen.query_one(".modal-message").content)
+            await pilot.click("#modal-always")
+            await wait_until(lambda: bool(backend.decisions))
+            assert backend.decisions == ["always"]
+
+    run(body())
+
+
 def test_console_runs_commands_and_strips_prefix():
     async def body() -> None:
         backend = DummyBackend()
@@ -819,6 +852,15 @@ def test_confirm_message_detail_and_approval_modals():
             await pilot.click("#modal-allow")
             await pilot.pause()
             assert results[-1] == "once"
+
+            app.push_screen(
+                ApprovalModal("shell", "shell", {"command": "git status"}),
+                results.append,
+            )
+            await pilot.pause()
+            await pilot.press("a")
+            await pilot.pause()
+            assert results[-1] == "always"
 
     run(body())
 

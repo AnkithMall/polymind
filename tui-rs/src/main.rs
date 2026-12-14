@@ -16,6 +16,27 @@ use crossterm::event::{self, Event, KeyEventKind};
 use crate::backend::BackendHandle;
 
 fn main() -> Result<()> {
+    if let Some(argument) = std::env::args().nth(1) {
+        match argument.as_str() {
+            "-h" | "--help" => {
+                println!("polymind-tui {}", env!("CARGO_PKG_VERSION"));
+                println!();
+                println!("Rust/ratatui frontend for Polymind.");
+                println!();
+                println!("Usage: polymind-tui");
+                println!();
+                println!("Environment:");
+                println!("  POLYMIND_BIN  Command used to start `polymind tui-api serve`.");
+                return Ok(());
+            }
+            "-V" | "--version" => {
+                println!("polymind-tui {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+
     let backend = match BackendHandle::spawn() {
         Ok(backend) => backend,
         Err(error) => {

@@ -122,10 +122,54 @@ class DemoItem:
     detail: str
 
 
+_WRITE_PATH_KEYS = frozenset(
+    {"path", "file", "filename", "target", "destination", "output", "directory", "workdir"}
+)
+
+
+def _write_paths_inside(working_dir: str, args: dict[str, Any]) -> bool:
+    """Return True when every write target stays inside the agent workspace.
+
+    Approval is inferred from common tool argument names. If a write tool does
+    not expose a recognizable target, the caller falls back to asking the user.
+    """
+    targets = [
+        str(value)
+        for key, value in args.items()
+        if key.lower() in _WRITE_PATH_KEYS and isinstance(value, str) and value.strip()
+    ]
+    if not targets:
+        return False
+
+    try:
+        root = Path(working_dir).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return False
+
+    for target in targets:
+        candidate = Path(target).expanduser()
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        try:
+            resolved = candidate.resolve()
+        except (OSError, RuntimeError):
+            return False
+        if resolved != root and not resolved.is_relative_to(root):
+            return False
+    return True
+
+
 class TuiBackend:
     """Default no-op backend used as the interface for all screens."""
 
     is_dummy = False
+
+    def __init__(self) -> None:
+        self.approval_handler: Any = None
+
+    def set_approval_handler(self, handler: Any) -> None:
+        """Install a callback used by agents to request tool approval."""
+        self.approval_handler = handler
 
     # ── Dashboard ───────────────────────────────────────────
 
@@ -443,6 +487,7 @@ class DummyBackend(TuiBackend):
     is_dummy = True
 
     def __init__(self) -> None:
+        super().__init__()
         self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
 
     def _record(self, name: str, *args: Any, **kwargs: Any) -> None:
@@ -904,6 +949,7 @@ class CoreBackend(TuiBackend):
     """Production backend built on Polymind's core services."""
 
     def __init__(self) -> None:
+        super().__init__()
         self._agent_runtime: Any = None
         self._agent_key: tuple[Any, ...] | None = None
 
@@ -2695,10 +2741,27 @@ class CoreBackend(TuiBackend):
             self._agent_runtime = None
             self._agent_key = None
 
+    def _agent_approval_callback(self, working_dir: str):
+        """Approve safe workspace writes; ask the UI for everything else."""
+
+        def decide(name: str, permission: str, args: dict[str, Any]) -> bool | str:
+            if permission == "fs_write" and _write_paths_inside(working_dir, args):
+                return True
+            handler = self.approval_handler
+            if handler is None:
+                return False
+            try:
+                return handler(name, permission, args)
+            except Exception:
+                return False
+
+        return decide
+
     def agent_ask(self, prompt: str, options: dict[str, Any] | None = None) -> str:
         from polymind.client.cli.agent_runtime import AgentOptions, AgentRuntime
 
         options = options or {}
+        working_dir = str(Path(options.get("working_dir") or Path.cwd()).expanduser().resolve())
         network_value = options.get("network", "inherit")
         if network_value in ("", "inherit", None):
             network: bool | None = None
@@ -2716,6 +2779,7 @@ class CoreBackend(TuiBackend):
             network,
             bool(options.get("no_mcp", False)),
             bool(options.get("verbose", False)),
+            id(self.approval_handler),
         )
         if self._agent_runtime is None or self._agent_key != key:
             self._close_agent()
@@ -2728,13 +2792,14 @@ class CoreBackend(TuiBackend):
                     read_only=bool(options.get("read_only", False)),
                     network=network,
                     no_mcp=bool(options.get("no_mcp", False)),
-                    approve=True,
+                    approve=False,
                     memory=bool(options.get("memory", True)),
                     verbose=bool(options.get("verbose", False)),
                     session_id=options.get("session", ""),
                     continue_session=bool(options.get("continue_session", False)),
                     persist_session=bool(options.get("session", ""))
                     or bool(options.get("continue_session", False)),
+                    approval_callback=self._agent_approval_callback(working_dir),
                 )
             )
             self._agent_runtime.load()

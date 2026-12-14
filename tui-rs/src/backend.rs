@@ -3,14 +3,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::types::{BackendEvent, Call, ItemResult};
+use crate::types::{ApprovalRequest, BackendEvent, Call, ItemResult};
 
 #[derive(Debug, Clone)]
 struct CommandSpec {
@@ -30,6 +30,7 @@ pub struct BackendHandle {
     rx: Receiver<BackendEvent>,
     worker: Option<JoinHandle<()>>,
     pid: Arc<AtomicU32>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
 }
 
 impl BackendHandle {
@@ -39,15 +40,18 @@ impl BackendHandle {
         let (event_tx, event_rx) = mpsc::channel();
         let pid = Arc::new(AtomicU32::new(0));
         let worker_pid = Arc::clone(&pid);
+        let stdin = Arc::new(Mutex::new(None));
+        let worker_stdin = Arc::clone(&stdin);
         let worker = thread::Builder::new()
             .name("polymind-backend".to_string())
-            .spawn(move || worker(spec, job_rx, event_tx, worker_pid))
+            .spawn(move || worker(spec, job_rx, event_tx, worker_pid, worker_stdin))
             .context("failed to start the backend worker")?;
         Ok(Self {
             tx: Some(job_tx),
             rx: event_rx,
             worker: Some(worker),
             pid,
+            stdin,
         })
     }
 
@@ -59,6 +63,7 @@ impl BackendHandle {
             rx: event_rx,
             worker: None,
             pid: Arc::new(AtomicU32::new(0)),
+            stdin: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -68,6 +73,19 @@ impl BackendHandle {
         };
         tx.send(Job::Request { id, calls })
             .map_err(|_| anyhow!("The Polymind backend worker is not running."))
+    }
+
+    pub fn respond_approval(&self, id: u64, decision: &str) -> Result<()> {
+        let mut guard = self
+            .stdin
+            .lock()
+            .map_err(|_| anyhow!("The backend stdin lock is poisoned."))?;
+        let Some(stdin) = guard.as_mut() else {
+            return Ok(());
+        };
+        writeln!(stdin, "{}", json!({"id": id, "approval": decision}))?;
+        stdin.flush()?;
+        Ok(())
     }
 
     pub fn try_recv(&self) -> Option<BackendEvent> {
@@ -179,6 +197,7 @@ fn worker(
     jobs: Receiver<Job>,
     events: Sender<BackendEvent>,
     pid: Arc<AtomicU32>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
 ) {
     let mut process: Option<BackendProcess> = None;
 
@@ -187,13 +206,14 @@ fn worker(
             Job::Shutdown => break,
             Job::Request { id, calls } => {
                 if process.is_none() {
-                    match BackendProcess::spawn(&spec, Arc::clone(&pid)) {
+                    match BackendProcess::spawn(&spec, Arc::clone(&pid), Arc::clone(&stdin)) {
                         Ok(spawned) => process = Some(spawned),
                         Err(error) => {
                             let _ = events.send(BackendEvent {
                                 id,
                                 items: Vec::new(),
                                 error: Some(format!("{error:#}")),
+                                ..Default::default()
                             });
                             continue;
                         }
@@ -203,7 +223,7 @@ fn worker(
                 let result = process
                     .as_mut()
                     .expect("backend process was just spawned")
-                    .request(id, &calls);
+                    .request(id, &calls, &events);
                 match result {
                     Ok(event) => {
                         let _ = events.send(event);
@@ -216,6 +236,7 @@ fn worker(
                             id,
                             items: Vec::new(),
                             error: Some(format!("{error:#}")),
+                            ..Default::default()
                         });
                     }
                 }
@@ -230,13 +251,17 @@ fn worker(
 
 struct BackendProcess {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
     stdout: BufReader<ChildStdout>,
     pid: Arc<AtomicU32>,
 }
 
 impl BackendProcess {
-    fn spawn(spec: &CommandSpec, pid: Arc<AtomicU32>) -> Result<Self> {
+    fn spawn(
+        spec: &CommandSpec,
+        pid: Arc<AtomicU32>,
+        stdin: Arc<Mutex<Option<ChildStdin>>>,
+    ) -> Result<Self> {
         let mut command = Command::new(&spec.program);
         command
             .args(&spec.args)
@@ -251,7 +276,7 @@ impl BackendProcess {
         let mut child = command
             .spawn()
             .with_context(|| format!("failed to start `{}`", spec.program))?;
-        let stdin = child
+        let child_stdin = child
             .stdin
             .take()
             .ok_or_else(|| anyhow!("backend stdin was not captured"))?;
@@ -259,6 +284,9 @@ impl BackendProcess {
             .stdout
             .take()
             .ok_or_else(|| anyhow!("backend stdout was not captured"))?;
+        *stdin
+            .lock()
+            .map_err(|_| anyhow!("backend stdin lock is poisoned"))? = Some(child_stdin);
         pid.store(child.id(), Ordering::SeqCst);
 
         Ok(Self {
@@ -269,69 +297,102 @@ impl BackendProcess {
         })
     }
 
-    fn request(&mut self, id: u64, calls: &[Call]) -> Result<BackendEvent> {
+    fn request(
+        &mut self,
+        id: u64,
+        calls: &[Call],
+        events: &Sender<BackendEvent>,
+    ) -> Result<BackendEvent> {
         let request = json!({ "id": id, "batch": calls });
-        writeln!(self.stdin, "{request}")?;
-        self.stdin.flush()?;
-
-        let mut line = String::new();
-        let read = self.stdout.read_line(&mut line)?;
-        if read == 0 {
-            return Err(anyhow!(
-                "The Polymind backend exited before responding. Run `polymind tui-api call summary` to diagnose."
-            ));
+        {
+            let mut guard = self
+                .stdin
+                .lock()
+                .map_err(|_| anyhow!("backend stdin lock is poisoned"))?;
+            let stdin = guard
+                .as_mut()
+                .ok_or_else(|| anyhow!("backend stdin is not available"))?;
+            writeln!(stdin, "{request}")?;
+            stdin.flush()?;
         }
 
-        let envelope: Envelope =
-            serde_json::from_str(line.trim()).context("invalid JSON from the Polymind backend")?;
-        if let Some(response_id) = envelope.id {
-            if response_id != id {
+        loop {
+            let mut line = String::new();
+            let read = self.stdout.read_line(&mut line)?;
+            if read == 0 {
                 return Err(anyhow!(
-                    "Backend response id mismatch: expected {id}, got {response_id}"
+                    "The Polymind backend exited before responding. Run `polymind tui-api call summary` to diagnose."
                 ));
             }
-        }
 
-        if !envelope.ok {
+            let value: Value = serde_json::from_str(line.trim())
+                .context("invalid JSON from the Polymind backend")?;
+            if value.get("event").and_then(Value::as_str) == Some("approval") {
+                let approval: ApprovalRequest = serde_json::from_value(value)
+                    .context("invalid approval event from the Polymind backend")?;
+                let _ = events.send(BackendEvent {
+                    id,
+                    approval: Some(approval),
+                    ..Default::default()
+                });
+                continue;
+            }
+
+            let envelope: Envelope = serde_json::from_value(value)
+                .context("invalid response from the Polymind backend")?;
+            if let Some(response_id) = envelope.id {
+                if response_id != id {
+                    return Err(anyhow!(
+                        "Backend response id mismatch: expected {id}, got {response_id}"
+                    ));
+                }
+            }
+
+            if !envelope.ok {
+                return Ok(BackendEvent {
+                    id,
+                    items: Vec::new(),
+                    error: envelope
+                        .error
+                        .or_else(|| Some("Unknown backend error".to_string())),
+                    ..Default::default()
+                });
+            }
+
+            let items = if let Some(batch) = envelope.results {
+                batch
+                    .into_iter()
+                    .map(|item| ItemResult {
+                        result: if item.ok {
+                            Ok(item.result.unwrap_or(Value::Null))
+                        } else {
+                            Err(item
+                                .error
+                                .unwrap_or_else(|| "Unknown backend error".to_string()))
+                        },
+                    })
+                    .collect()
+            } else {
+                vec![ItemResult {
+                    result: Ok(envelope.result.unwrap_or(Value::Null)),
+                }]
+            };
+
             return Ok(BackendEvent {
                 id,
-                items: Vec::new(),
-                error: envelope
-                    .error
-                    .or_else(|| Some("Unknown backend error".to_string())),
+                items,
+                error: None,
+                ..Default::default()
             });
         }
-
-        let items = if let Some(batch) = envelope.results {
-            batch
-                .into_iter()
-                .map(|item| ItemResult {
-                    result: if item.ok {
-                        Ok(item.result.unwrap_or(Value::Null))
-                    } else {
-                        Err(item
-                            .error
-                            .unwrap_or_else(|| "Unknown backend error".to_string()))
-                    },
-                })
-                .collect()
-        } else {
-            vec![ItemResult {
-                result: Ok(envelope.result.unwrap_or(Value::Null)),
-            }]
-        };
-
-        Ok(BackendEvent {
-            id,
-            items,
-            error: None,
-        })
     }
 
     fn kill(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = self.stdin.flush();
+        if let Ok(mut guard) = self.stdin.lock() {
+            *guard = None;
+        }
         self.pid.store(0, Ordering::SeqCst);
     }
 }
@@ -416,10 +477,13 @@ mod tests {
             "IFS= read -r line; printf '%s\\n' '{\"id\":1,\"ok\":true,\"results\":[{\"ok\":true,\"result\":{\"value\":42}},{\"ok\":false,\"error\":\"boom\"}]}'",
         );
         let pid = Arc::new(AtomicU32::new(0));
-        let mut process = BackendProcess::spawn(&spec, pid.clone()).expect("spawn fake backend");
+        let stdin = Arc::new(Mutex::new(None));
+        let mut process =
+            BackendProcess::spawn(&spec, pid.clone(), stdin).expect("spawn fake backend");
+        let (event_tx, _event_rx) = mpsc::channel();
 
         let event = process
-            .request(1, &[Call::empty("one"), Call::empty("two")])
+            .request(1, &[Call::empty("one"), Call::empty("two")], &event_tx)
             .expect("round trip");
 
         assert_eq!(event.id, 1);
@@ -437,14 +501,72 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn approval_events_are_forwarded_before_the_result() {
+        let spec = fake_spec(
+            "IFS= read -r line; printf '%s\\n' '{\"event\":\"approval\",\"tool\":\"write_file\",\"permission\":\"fs_write\",\"args\":{\"path\":\"/tmp/x\"}}'; printf '%s\\n' '{\"id\":1,\"ok\":true,\"result\":\"done\"}'",
+        );
+        let pid = Arc::new(AtomicU32::new(0));
+        let stdin = Arc::new(Mutex::new(None));
+        let mut process = BackendProcess::spawn(&spec, pid, stdin).expect("spawn fake backend");
+        let (event_tx, event_rx) = mpsc::channel();
+
+        let event = process
+            .request(1, &[Call::empty("agent_ask")], &event_tx)
+            .expect("round trip");
+
+        let approval = event_rx.try_recv().expect("approval event");
+        assert_eq!(approval.id, 1);
+        let request = approval.approval.expect("approval payload");
+        assert_eq!(request.tool, "write_file");
+        assert_eq!(request.permission, "fs_write");
+        assert_eq!(request.args["path"], "/tmp/x");
+        assert_eq!(event.items[0].value::<Value>().unwrap(), "done");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn approval_responses_round_trip_through_stdin() {
+        let spec = fake_spec(
+            "IFS= read -r approval; IFS= read -r request; printf '%s\\n' '{\"event\":\"approval\",\"tool\":\"shell\",\"permission\":\"shell\",\"args\":{}}'; printf '{\"id\":1,\"ok\":true,\"result\":%s}\\n' \"$approval\"",
+        );
+        let pid = Arc::new(AtomicU32::new(0));
+        let stdin = Arc::new(Mutex::new(None));
+        let mut process =
+            BackendProcess::spawn(&spec, pid, Arc::clone(&stdin)).expect("spawn fake backend");
+        let (event_tx, event_rx) = mpsc::channel();
+
+        {
+            let mut guard = stdin.lock().expect("stdin lock");
+            let handle = guard.as_mut().expect("backend stdin");
+            writeln!(handle, "{}", json!({"id": 1, "approval": "once"})).expect("write approval");
+            handle.flush().expect("flush approval");
+        }
+
+        let event = process
+            .request(1, &[Call::empty("agent_ask")], &event_tx)
+            .expect("round trip");
+
+        let approval = event_rx.try_recv().expect("approval event");
+        assert_eq!(approval.id, 1);
+        assert!(approval.approval.is_some());
+        assert_eq!(
+            event.items[0].value::<Value>().unwrap(),
+            json!({"id": 1, "approval": "once"})
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn process_reports_an_id_mismatch() {
         let spec =
             fake_spec("IFS= read -r line; printf '%s\\n' '{\"id\":99,\"ok\":true,\"result\":1}'");
         let pid = Arc::new(AtomicU32::new(0));
-        let mut process = BackendProcess::spawn(&spec, pid).expect("spawn fake backend");
+        let stdin = Arc::new(Mutex::new(None));
+        let mut process = BackendProcess::spawn(&spec, pid, stdin).expect("spawn fake backend");
+        let (event_tx, _event_rx) = mpsc::channel();
 
         let error = process
-            .request(1, &[Call::empty("one")])
+            .request(1, &[Call::empty("one")], &event_tx)
             .expect_err("mismatched id should fail");
 
         assert!(error.to_string().contains("response id mismatch"));
@@ -456,10 +578,12 @@ mod tests {
     fn process_reports_early_exit() {
         let spec = fake_spec("exit 0");
         let pid = Arc::new(AtomicU32::new(0));
-        let mut process = BackendProcess::spawn(&spec, pid).expect("spawn fake backend");
+        let stdin = Arc::new(Mutex::new(None));
+        let mut process = BackendProcess::spawn(&spec, pid, stdin).expect("spawn fake backend");
+        let (event_tx, _event_rx) = mpsc::channel();
 
         let error = process
-            .request(1, &[Call::empty("one")])
+            .request(1, &[Call::empty("one")], &event_tx)
             .expect_err("exited process should fail");
 
         assert!(error.to_string().contains("exited before responding"));

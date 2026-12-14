@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::backend::BackendHandle;
-use crate::modal::{DetailModal, FormEvent, Modal};
+use crate::modal::{ApprovalModal, DetailModal, FormEvent, Modal};
 use crate::state::Data;
 use crate::types::{BackendEvent, Call, ItemResult, Page};
 use refresh::refresh_calls;
@@ -129,10 +129,23 @@ impl App {
     }
 
     fn handle_event(&mut self, event: BackendEvent) {
+        if let Some(approval) = event.approval {
+            self.modal = Some(Modal::Approval(ApprovalModal::new(
+                event.id,
+                approval.tool,
+                approval.permission,
+                approval.args,
+            )));
+            self.set_status("Tool approval required", StatusKind::Info);
+            return;
+        }
         let Some(job) = self.pending.remove(&event.id) else {
             return;
         };
         if let Some(error) = event.error {
+            if matches!(self.modal, Some(Modal::Approval(_))) {
+                self.modal = None;
+            }
             self.set_status(error, StatusKind::Error);
             return;
         }
@@ -250,6 +263,38 @@ impl App {
                 KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {}
                 _ => self.modal = Some(Modal::Confirm(confirm)),
             },
+            Modal::Approval(mut approval) => match key.code {
+                KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    self.respond_approval(&approval, "once");
+                }
+                KeyCode::Char('a') | KeyCode::Char('A') => {
+                    self.respond_approval(&approval, "always");
+                }
+                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                    self.respond_approval(&approval, "deny");
+                }
+                KeyCode::Up => {
+                    approval.scroll_by(-1);
+                    self.modal = Some(Modal::Approval(approval));
+                }
+                KeyCode::Down => {
+                    approval.scroll_by(1);
+                    self.modal = Some(Modal::Approval(approval));
+                }
+                KeyCode::PageUp => {
+                    approval.scroll_by(-10);
+                    self.modal = Some(Modal::Approval(approval));
+                }
+                KeyCode::PageDown => {
+                    approval.scroll_by(10);
+                    self.modal = Some(Modal::Approval(approval));
+                }
+                KeyCode::Home => {
+                    approval.scroll = 0;
+                    self.modal = Some(Modal::Approval(approval));
+                }
+                _ => self.modal = Some(Modal::Approval(approval)),
+            },
             Modal::Form(mut form) => match form.handle_key(key) {
                 FormEvent::Cancel => {}
                 FormEvent::Continue => self.modal = Some(Modal::Form(form)),
@@ -261,6 +306,24 @@ impl App {
                     }
                 },
             },
+        }
+    }
+
+    fn respond_approval(&mut self, approval: &ApprovalModal, decision: &str) {
+        match self.backend.respond_approval(approval.id, decision) {
+            Ok(()) => {
+                self.modal = None;
+                let status = match decision {
+                    "once" => "Tool approved for this call",
+                    "always" => "Tool approved for this session",
+                    _ => "Tool denied",
+                };
+                self.set_status(status, StatusKind::Info);
+            }
+            Err(error) => {
+                self.set_status(error.to_string(), StatusKind::Error);
+                self.modal = Some(Modal::Approval(approval.clone()));
+            }
         }
     }
 

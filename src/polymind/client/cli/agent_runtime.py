@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,9 @@ class AgentSetupError(RuntimeError):
     """Raised when a model or runtime dependency is not available."""
 
 
+ApprovalCallback = Callable[[str, str, dict[str, Any]], bool | str]
+
+
 @dataclass
 class AgentOptions:
     """User-facing options shared by all agent entry points."""
@@ -69,19 +73,41 @@ class AgentOptions:
     session_id: str = ""
     continue_session: bool = False
     persist_session: bool = False
+    approval_callback: ApprovalCallback | None = None
 
 
 class ApprovalManager:
     """Ask the user for permission, with per-skill "always" support."""
 
-    def __init__(self, approve_all: bool = False, *, quiet: bool = False):
+    def __init__(
+        self,
+        approve_all: bool = False,
+        *,
+        quiet: bool = False,
+        callback: ApprovalCallback | None = None,
+    ):
         self.approve_all = approve_all
         self.quiet = quiet
+        self.callback = callback
         self.always: set[str] = set()
 
     def __call__(self, name: str, permission: str, args: dict[str, Any]) -> bool:
         if self.approve_all or name in self.always:
             return True
+
+        if self.callback is not None:
+            try:
+                answer = self.callback(name, permission, args)
+            except Exception:
+                return False
+            if isinstance(answer, str):
+                answer = answer.strip().lower()
+                if answer in ("a", "always"):
+                    self.always.add(name)
+                    return True
+                return answer in ("y", "yes", "once", "allow")
+            return bool(answer)
+
         if self.quiet:
             return False
 
@@ -115,7 +141,11 @@ class AgentRuntime:
         self.model: InstalledModel | None = None
         self.llm = None
         self.sandbox_config: SandboxConfig | None = None
-        self.approvals = ApprovalManager(self.options.approve, quiet=self.options.quiet)
+        self.approvals = ApprovalManager(
+            self.options.approve,
+            quiet=self.options.quiet,
+            callback=self.options.approval_callback,
+        )
         self.history: list[dict[str, str]] = []
         self.summary = ""
         self.session_id = self.options.session_id

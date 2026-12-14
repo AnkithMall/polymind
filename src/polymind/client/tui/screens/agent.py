@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from textual.app import ComposeResult
@@ -9,6 +10,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Input, RichLog, Static, TabbedContent, TabPane
 
 from polymind.client.tui.screens.base import Page
+from polymind.client.tui.widgets.modals import ApprovalModal
 
 
 class AgentScreen(Page):
@@ -36,9 +38,9 @@ class AgentScreen(Page):
         with Vertical():
             yield Static("Agent", classes="title")
             yield Static(
-                "Tools, SKILL.md packages, and MCP are available. "
-                "Tool calls are auto-approved in the TUI; enable read-only mode to "
-                "disable writes.",
+                "Tools, SKILL.md packages, and MCP are available. Sensitive tools and "
+                "writes outside the working directory require approval; enable read-only "
+                "mode to disable writes entirely.",
                 classes="subtitle",
             )
             with TabbedContent():
@@ -61,6 +63,37 @@ class AgentScreen(Page):
                             classes="body-text",
                         )
                         yield Static("", id="agent-session-summary")
+
+    def on_mount(self) -> None:
+        setter = getattr(self.backend, "set_approval_handler", None)
+        if setter is not None:
+            setter(self._request_approval)
+
+    def on_unmount(self) -> None:
+        setter = getattr(self.backend, "set_approval_handler", None)
+        if setter is not None:
+            setter(None)
+
+    def _request_approval(self, name: str, permission: str, args: dict[str, Any]) -> bool | str:
+        """Block the agent worker until the user answers an approval modal."""
+        decision: dict[str, Any] = {"value": "deny"}
+        answered = threading.Event()
+
+        def show() -> None:
+            def on_result(result: str | None) -> None:
+                decision["value"] = result or "deny"
+                answered.set()
+
+            self.app.push_screen(ApprovalModal(name, permission, args), on_result)
+
+        try:
+            self.app.call_from_thread(show)
+        except Exception:
+            return False
+        if not answered.wait(timeout=300):
+            return False
+        result = decision["value"]
+        return result if result in ("once", "always") else False
 
     def refresh_data(self) -> None:
         self._update_summary()

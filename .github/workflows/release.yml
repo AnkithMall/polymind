@@ -73,6 +73,56 @@ jobs:
       - name: Test
         run: cargo test --manifest-path tui-rs/Cargo.toml
 
+  rust-tui-binaries:
+    needs: rust-tui
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: polymind-tui-linux-x86_64
+            ext: ""
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            asset: polymind-tui-macos-x86_64
+            ext: ""
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset: polymind-tui-macos-aarch64
+            ext: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: polymind-tui-windows-x86_64.exe
+            ext: ".exe"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tui-rs
+
+      - name: Build release binary
+        shell: bash
+        run: |
+          cargo build --release --locked --manifest-path tui-rs/Cargo.toml --target ${{ matrix.target }}
+          mkdir -p artifacts
+          cp "tui-rs/target/${{ matrix.target }}/release/polymind-tui${{ matrix.ext }}" "artifacts/${{ matrix.asset }}"
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-tui-${{ matrix.target }}
+          path: artifacts/${{ matrix.asset }}
+
   build:
     needs: [test, rust-tui]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -106,7 +156,7 @@ jobs:
             dist/*.tar.gz
 
   release:
-    needs: build
+    needs: [build, rust-tui-binaries]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
@@ -143,9 +193,19 @@ jobs:
           name: dist
           path: dist/
 
+      - name: Download Rust TUI binaries
+        if: steps.tag_check.outputs.exists == 'false'
+        uses: actions/download-artifact@v4
+        with:
+          path: tui-dist
+          pattern: rust-tui-*
+          merge-multiple: true
+
       - name: List release artifacts
         if: steps.tag_check.outputs.exists == 'false'
-        run: ls -lh dist/
+        run: |
+          ls -lh dist/
+          ls -lh tui-dist/
 
       - name: Create GitHub Release
         if: steps.tag_check.outputs.exists == 'false'
@@ -166,13 +226,26 @@ jobs:
             uv add polymind-ai==${{ steps.version.outputs.version }}
             ```
 
+            ### Install the Rust TUI
+            ```bash
+            curl -fsSL https://raw.githubusercontent.com/AnkithMall/polymind/main/tui-rs/install.sh | sh
+            polymind-tui
+            ```
+
+            Upgrade with the same command, or uninstall with:
+            ```bash
+            curl -fsSL https://raw.githubusercontent.com/AnkithMall/polymind/main/tui-rs/install.sh | sh -s -- uninstall
+            ```
+
             ### Install from source
             ```bash
             git clone https://github.com/AnkithMall/polymind.git
             cd polymind
             uv sync
             ```
-          files: dist/*
+          files: |
+            dist/*
+            tui-dist/*
           draft: false
           prerelease: false
         env:

@@ -163,8 +163,9 @@ wired to `CoreBackend`:
   add/list/tools/toggle/remove.
 - Diagnostics: doctor, demo seed/reset, capability matrix.
 - Agent: chat with model, tool mode, max steps, read-only, network, MCP,
-  memory, session, continue, verbose, and working-directory options. Tool calls
-  are auto-approved in the TUI; read-only mode is available for safety.
+  memory, session, continue, verbose, and working-directory options. Sensitive
+  tools and writes outside the working directory require approval; read-only
+  mode blocks writes, shell, and Python entirely.
 - Console: any non-interactive CLI command.
 
 Test coverage lives in `tests/test_tui.py`, including navigation, tabs, all

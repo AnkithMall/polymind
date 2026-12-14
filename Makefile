@@ -1,4 +1,4 @@
-.PHONY: help install install-dev update upgrade test test-quick check-all lint format check clean build publish tui-rs tui-rs-build tui-rs-test tui-rs-check test-all
+.PHONY: help install install-dev update upgrade test test-quick check-all lint format check clean build publish tui-rs tui-rs-build tui-rs-test tui-rs-check tui-rs-install tui-rs-upgrade tui-rs-uninstall test-all
 
 # Default target
 help: ## Show this help message
@@ -138,6 +138,15 @@ tui-rs: ## Launch the Rust/ratatui TUI
 tui-rs-build: ## Build the Rust TUI in release mode
 	cargo build --manifest-path tui-rs/Cargo.toml --release
 	@echo "✓ Rust TUI binary: tui-rs/target/release/polymind-tui"
+
+tui-rs-install: ## Install the polymind-tui command to ~/.local/bin
+	./tui-rs/install.sh install
+
+tui-rs-upgrade: ## Upgrade the installed polymind-tui command
+	./tui-rs/install.sh upgrade
+
+tui-rs-uninstall: ## Remove the installed polymind-tui command
+	./tui-rs/install.sh uninstall
 
 tui-rs-check: ## Run Rust formatting and clippy checks
 	cargo fmt --manifest-path tui-rs/Cargo.toml -- --check

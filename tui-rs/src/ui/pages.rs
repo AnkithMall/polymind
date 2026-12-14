@@ -677,7 +677,7 @@ fn agent(frame: &mut Frame, area: Rect, app: &mut App) {
             hint(
                 frame,
                 chunks[1],
-                " i ask · o options · x clear · tool calls are auto-approved; enable read-only mode to block writes. ",
+                " i ask · o options · x clear · sensitive tools and writes outside the working dir require approval. ",
             );
         }
         1 => render_text(

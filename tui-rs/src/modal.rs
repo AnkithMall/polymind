@@ -1,5 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
+use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
@@ -494,10 +495,45 @@ impl DetailModal {
 }
 
 #[derive(Debug, Clone)]
+pub struct ApprovalModal {
+    pub id: u64,
+    pub tool: String,
+    pub permission: String,
+    pub args: Value,
+    pub scroll: u16,
+}
+
+impl ApprovalModal {
+    pub fn new(
+        id: u64,
+        tool: impl Into<String>,
+        permission: impl Into<String>,
+        args: Value,
+    ) -> Self {
+        Self {
+            id,
+            tool: tool.into(),
+            permission: permission.into(),
+            args,
+            scroll: 0,
+        }
+    }
+
+    pub fn scroll_by(&mut self, delta: i32) {
+        self.scroll = if delta < 0 {
+            self.scroll.saturating_sub(delta.unsigned_abs() as u16)
+        } else {
+            self.scroll.saturating_add(delta as u16)
+        };
+    }
+}
+
+#[derive(Debug, Clone)]
 pub enum Modal {
     Form(FormModal),
     Confirm(ConfirmModal),
     Detail(DetailModal),
+    Approval(ApprovalModal),
     Help,
 }
 

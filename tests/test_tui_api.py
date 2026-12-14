@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 
 from polymind.client.cli.app import app
 from polymind.client.cli.commands import tui_api
-from polymind.client.tui.backend import DummyBackend, ModelItem
+from polymind.client.tui.backend import DummyBackend, ModelItem, TuiBackend
 
 runner = CliRunner()
 
@@ -103,6 +103,44 @@ def test_serve_handles_batches_and_single_calls(dummy: DummyBackend) -> None:
     assert second["id"] == 8
     assert second["ok"] is True
     assert len(second["result"]) == 3
+
+
+class ApprovalBackend(TuiBackend):
+    """Fake backend whose agent asks for approval through the bridge."""
+
+    def agent_ask(self, prompt: str, options: dict | None = None) -> str | bool:
+        handler = self.approval_handler
+        assert handler is not None
+        return handler("write_file", "fs_write", {"path": "/tmp/outside.txt"})
+
+
+@pytest.mark.parametrize(
+    ("decision", "expected"),
+    [("once", "once"), ("always", "always"), ("not-a-decision", False)],
+)
+def test_serve_routes_tool_approval_requests(
+    monkeypatch: pytest.MonkeyPatch,
+    decision: str,
+    expected: str | bool,
+) -> None:
+    monkeypatch.setattr(tui_api, "_backend", ApprovalBackend())
+    request = json.dumps({"id": 5, "method": "agent_ask", "args": {"prompt": "write a file"}})
+
+    result = runner.invoke(
+        app,
+        ["tui-api", "serve"],
+        input=request + "\n" + json.dumps({"id": 5, "approval": decision}) + "\n",
+    )
+
+    assert result.exit_code == 0, result.output
+    event, response = envelopes(result.stdout)
+    assert event["event"] == "approval"
+    assert event["tool"] == "write_file"
+    assert event["permission"] == "fs_write"
+    assert event["args"] == {"path": "/tmp/outside.txt"}
+    assert response["id"] == 5
+    assert response["ok"] is True
+    assert response["result"] == expected
 
 
 def test_serve_survives_invalid_json(dummy: DummyBackend) -> None:

@@ -23,6 +23,42 @@ app = typer.Typer(help="Internal JSON bridge for the Rust TUI.", hidden=True)
 _backend: Any = None
 
 
+class _StdioApprovalTransport:
+    """Ask the Rust frontend for approval over the bridge's stdin/stdout."""
+
+    def __init__(self, reader: Any, writer: Any) -> None:
+        self.reader = reader
+        self.writer = writer
+
+    def __call__(self, name: str, permission: str, args: dict[str, Any]) -> bool | str:
+        event = {
+            "event": "approval",
+            "tool": name,
+            "permission": permission,
+            "args": _jsonable(args),
+        }
+        self.writer.write(json.dumps(event, ensure_ascii=False, default=str) + "\n")
+        self.writer.flush()
+
+        line = self.reader.readline()
+        if not line:
+            return False
+        try:
+            response = json.loads(line)
+        except json.JSONDecodeError:
+            return False
+        if not isinstance(response, dict):
+            return False
+        decision = response.get("approval", response.get("decision"))
+        if isinstance(decision, bool):
+            return decision
+        if isinstance(decision, str):
+            decision = decision.strip().lower()
+            if decision in ("once", "always"):
+                return decision
+        return False
+
+
 def _get_backend() -> Any:
     global _backend
     if _backend is None:
@@ -149,18 +185,32 @@ def call(
 @app.command("serve")
 def serve() -> None:
     """Serve newline-delimited JSON requests on stdin/stdout."""
-    for raw_line in sys.stdin:
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            request = json.loads(line)
-        except json.JSONDecodeError as exc:
-            _emit({"id": None, "ok": False, "error": f"Invalid JSON: {exc}"})
-            continue
-        if not isinstance(request, dict):
-            _emit({"id": None, "ok": False, "error": "Request must be a JSON object."})
-            continue
-        if request.get("op") == "shutdown":
-            break
-        _emit(_handle(request))
+    backend = _get_backend()
+    transport = _StdioApprovalTransport(sys.stdin, sys.stdout)
+    previous = getattr(backend, "approval_handler", None)
+    setter = getattr(backend, "set_approval_handler", None)
+    if setter is not None:
+        setter(transport)
+
+    try:
+        while True:
+            raw_line = sys.stdin.readline()
+            if not raw_line:
+                break
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                request = json.loads(line)
+            except json.JSONDecodeError as exc:
+                _emit({"id": None, "ok": False, "error": f"Invalid JSON: {exc}"})
+                continue
+            if not isinstance(request, dict):
+                _emit({"id": None, "ok": False, "error": "Request must be a JSON object."})
+                continue
+            if request.get("op") == "shutdown":
+                break
+            _emit(_handle(request))
+    finally:
+        if setter is not None:
+            setter(previous)

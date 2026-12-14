@@ -1136,7 +1136,13 @@ snapshot writes. One-shot runs without a session are not persisted.
 The TUI covers the CLI feature surface. It requires an interactive terminal.
 
 ```bash
+# Python/Textual frontend (included in the base install)
+pip install -U polymind-ai
 polymind tui
+
+# Rust/ratatui frontend
+curl -fsSL https://raw.githubusercontent.com/AnkithMall/polymind/main/tui-rs/install.sh | sh
+polymind-tui
 ```
 
 Verify navigation and layout:
@@ -1174,18 +1180,28 @@ Action checks:
 9. Diagnostics → Doctor: at least one check result appears; demo seed creates
    the five demo domains.
 10. Agent: send a prompt with a selected model and confirm tool/step metadata
-    appears. Tool calls are auto-approved in the TUI; use read-only mode when
-    testing untrusted prompts.
+    appears. When the model requests a sensitive tool (shell, Python, network)
+    or a write outside the working directory, an approval modal shows the tool,
+    permission, and arguments. Verify Allow once, Always allow, and Deny.
+    In-workspace writes proceed without a prompt; read-only mode blocks them.
 11. Console: run `doctor` and `model list`; output appears in the log.
 12. Long operations (download, optimize, compute) should not freeze navigation.
 
 ### Rust/ratatui frontend (optional) ▶
 
 The Rust frontend (`tui-rs/`) mirrors the Textual screens and uses the same
-`CoreBackend` through the hidden `tui-api` bridge. It requires a Rust toolchain.
+`CoreBackend` through the hidden `tui-api` bridge. Install the command without a
+Rust toolchain, or build from a checkout.
 
 ```bash
-# From the repository root; discovery prefers `uv run polymind`
+# Install or upgrade the release binary
+curl -fsSL https://raw.githubusercontent.com/AnkithMall/polymind/main/tui-rs/install.sh | sh
+polymind-tui
+
+# Uninstall
+curl -fsSL https://raw.githubusercontent.com/AnkithMall/polymind/main/tui-rs/install.sh | sh -s -- uninstall
+
+# Development from the repository root; discovery prefers `uv run polymind`
 make tui-rs
 
 # Checks and tests
@@ -1203,14 +1219,18 @@ Verify:
 2. Agent: `0` → `i` sends a prompt; `o` opens the 11-field options form and
    saves model/tool mode/max steps/read-only/network/MCP/memory/session/
    continue/verbose/working-directory values.
-3. Models: `2` → `s` searches Hugging Face; selecting a result and pressing
+3. Approvals: trigger a shell or Python tool call from Agent. The modal shows
+   the tool, permission, and JSON arguments; `y` allows once, `a` allows for the
+   session, and `n` denies. In-workspace writes run without a modal; writes
+   outside the working directory prompt.
+4. Models: `2` → `s` searches Hugging Face; selecting a result and pressing
    `w` opens a pre-filled download form.
-4. Library: `7` → `n` creates a domain; suites and question forms use the same
+5. Library: `7` → `n` creates a domain; suites and question forms use the same
    backend methods as the Textual TUI.
-5. Help: `?` lists every screen action; `Esc` closes it.
-6. Quit: `q` exits promptly, including while a long action is running; the
+6. Help: `?` lists every screen action; `Esc` closes it.
+7. Quit: `q` exits promptly, including while a long action is running; the
    backend child process is terminated.
-7. Discovery: an installed `polymind` without `tui-api` is rejected, and the
+8. Discovery: an installed `polymind` without `tui-api` is rejected, and the
    launcher falls back to `uv run polymind` in a source checkout.
 
 ---

@@ -193,7 +193,12 @@ class FormModal(ModalScreen[dict[str, Any] | None]):
 class ApprovalModal(ModalScreen[str]):
     """Ask whether a tool call may run."""
 
-    BINDINGS = [("escape", "deny", "Deny")]
+    BINDINGS = [
+        ("escape", "deny", "Deny"),
+        ("n", "deny", "Deny"),
+        ("y", "allow_once", "Allow once"),
+        ("a", "allow_always", "Always allow"),
+    ]
 
     def __init__(self, name: str, permission: str, args: dict[str, Any]) -> None:
         super().__init__()
@@ -226,6 +231,12 @@ class ApprovalModal(ModalScreen[str]):
                 self.dismiss("always")
             case _:
                 self.dismiss("deny")
+
+    def action_allow_once(self) -> None:
+        self.dismiss("once")
+
+    def action_allow_always(self) -> None:
+        self.dismiss("always")
 
     def action_deny(self) -> None:
         self.dismiss("deny")

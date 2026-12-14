@@ -377,9 +377,18 @@ impl ItemResult {
     }
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ApprovalRequest {
+    pub tool: String,
+    pub permission: String,
+    pub args: Value,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct BackendEvent {
     pub id: u64,
     pub items: Vec<ItemResult>,
     pub error: Option<String>,
+    pub approval: Option<ApprovalRequest>,
 }

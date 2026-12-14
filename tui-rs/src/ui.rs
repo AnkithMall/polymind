@@ -236,8 +236,61 @@ fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, tick: u64) {
                 hint,
             );
         }
+        Modal::Approval(approval) => draw_approval(frame, area, approval),
         Modal::Form(form) => draw_form(frame, area, form, tick),
     }
+}
+
+fn draw_approval(frame: &mut Frame, area: Rect, approval: &crate::modal::ApprovalModal) {
+    let popup = centered(area, 82, 72);
+    frame.render_widget(Clear, popup);
+    let block = modal_block("Tool approval required", WARN);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(2),
+            Constraint::Min(3),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    let header = Line::from(vec![
+        Span::styled(
+            &approval.tool,
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" requests "),
+        Span::styled(
+            &approval.permission,
+            Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" permission."),
+    ]);
+    frame.render_widget(Paragraph::new(header).wrap(Wrap { trim: false }), chunks[0]);
+
+    let details =
+        serde_json::to_string_pretty(&approval.args).unwrap_or_else(|_| approval.args.to_string());
+    frame.render_widget(
+        Paragraph::new(details)
+            .wrap(Wrap { trim: false })
+            .scroll((approval.scroll, 0))
+            .style(Style::default().fg(Color::Gray)),
+        chunks[1],
+    );
+
+    let hint = Line::from(vec![
+        Span::styled("y / Enter", Style::default().fg(ACCENT)),
+        Span::styled(" allow once  ·  ", Style::default().fg(MUTED)),
+        Span::styled("a", Style::default().fg(WARN)),
+        Span::styled(" always allow  ·  ", Style::default().fg(MUTED)),
+        Span::styled("n / Esc", Style::default().fg(DANGER)),
+        Span::styled(" deny  ·  ↑/↓ scroll", Style::default().fg(MUTED)),
+    ]);
+    frame.render_widget(Paragraph::new(hint), chunks[2]);
 }
 
 fn draw_form(frame: &mut Frame, area: Rect, form: &mut FormModal, tick: u64) {
@@ -361,7 +414,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         ("Console", "i or Enter run a command"),
         (
             "Note",
-            "Agent tool calls are auto-approved; use read-only mode in options to disable writes.",
+            "Sensitive tools and writes outside the agent working dir require approval; read-only mode blocks writes.",
         ),
     ];
     let lines = sections

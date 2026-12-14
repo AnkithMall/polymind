@@ -4,8 +4,11 @@ use ratatui::Terminal;
 
 use crate::app::App;
 use crate::backend::BackendHandle;
-use crate::modal::{ConfirmAction, ConfirmModal, DetailModal, FieldValue, FormKind, Modal};
+use crate::modal::{
+    ApprovalModal, ConfirmAction, ConfirmModal, DetailModal, FieldValue, FormKind, Modal,
+};
 use crate::types::Page;
+use serde_json::json;
 
 fn app() -> App {
     App::new(BackendHandle::dummy())
@@ -69,6 +72,16 @@ fn every_modal_renders_without_panicking() {
     terminal
         .draw(|frame| crate::ui::draw(frame, &mut app))
         .expect("draw confirm");
+
+    app.modal = Some(Modal::Approval(ApprovalModal::new(
+        4,
+        "write_file",
+        "fs_write",
+        json!({"path": "/tmp/outside.txt", "content": "hello"}),
+    )));
+    terminal
+        .draw(|frame| crate::ui::draw(frame, &mut app))
+        .expect("draw approval");
 
     app.open_form(FormKind::DomainCreate);
     terminal
@@ -144,6 +157,30 @@ fn confirm_modal_executes_the_action_on_enter() {
     assert!(app.modal.is_none());
     assert!(app.busy);
     assert!(app.status.contains("Delete model"));
+}
+
+#[test]
+fn approval_modal_accepts_and_denies_tool_calls() {
+    let mut app = app();
+    app.modal = Some(Modal::Approval(ApprovalModal::new(
+        1,
+        "shell",
+        "shell",
+        json!({"command": "git status"}),
+    )));
+    app.handle_key(key(KeyCode::Char('y')));
+    assert!(app.modal.is_none());
+    assert!(app.status.contains("approved"));
+
+    app.modal = Some(Modal::Approval(ApprovalModal::new(
+        2,
+        "shell",
+        "shell",
+        json!({"command": "rm -rf /tmp/x"}),
+    )));
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.modal.is_none());
+    assert!(app.status.contains("denied"));
 }
 
 #[test]
