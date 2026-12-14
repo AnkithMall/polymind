@@ -40,7 +40,14 @@ app.add_typer(run.app, name="run", help="Run commands (alias).")
 app.add_typer(capability.app, name="capability", help="Hardware capability detection.")
 app.add_typer(category.app, name="category", help="Model categories.")
 app.add_typer(doctor.app, name="doctor", help="Diagnostics and health checks.")
-app.add_typer(tui.app, name="tui", help="Launch the text user interface.")
+app.add_typer(
+    tui.app,
+    name="tui",
+    help=(
+        "Launch the Terminal UI (models, hardware, runtime, pipelines, "
+        "confidence, library, config, skills, agent, diagnostics)."
+    ),
+)
 app.add_typer(demo.app, name="demo", help="Demo preparation: seed custom domains and check status.")
 app.add_typer(skills.app, name="skills", help="Manage and use skills (tools) with local LLMs.")
 app.command(

@@ -422,9 +422,27 @@ polymind agent "Review README.md" --json --tool-mode prompt
 
 ### TUI
 
-| Command | Description |
-|---------|-------------|
-| `polymind tui` | Launch text user interface |
+`polymind tui` launches a full-screen terminal UI built with Textual. It covers
+the same feature surface as the CLI and runs long operations in worker threads
+so the interface stays responsive.
+
+| Key | Screen | Coverage |
+|-----|--------|----------|
+| `1` | Dashboard | Status cards, setup guide, quick actions |
+| `2` | Models | Installed models, Hugging Face search (author/size/quant/sort), download, delete, scan, migrate |
+| `3` | Hardware | Profile overview, rescan, validation |
+| `4` | Runtime | Profiles, show/validate, optimize one or all models, plain chat |
+| `5` | Pipelines | Run, quick run, role overrides, status, model suggestions |
+| `6` | Confidence | Scores, model/domain detail, domain list, compute, reset |
+| `7` | Library | Domain/category CRUD + clone/import/export, suite and question CRUD |
+| `8` | Config | Overview, get/set, logging settings, pipeline settings |
+| `9` | Skills | Tool skills, SKILL.md packages, MCP servers, test/install/toggle |
+| `0` | Agent | Chat with model/tool-mode/max-step/network/MCP/memory/session controls |
+| `D` | Diagnostics | Doctor checks, demo seed/reset, capability matrix |
+| `C` | Console | Run any non-interactive `polymind` command |
+
+Global keys: `?`/`F1` for help, `q` to quit. Confirmation, form, detail, and
+approval dialogs are reused across screens.
 
 ---
 
@@ -444,7 +462,7 @@ polymind/
       paths.py        # Artifact and model path resolution
     client/
       cli/            # Typer CLI (16 subcommands) + shared agent runtime
-      tui/            # Textual TUI (5 screens, async workers)
+      tui/            # Textual TUI (12 screens, async workers)
 ```
 
 ### Artifact storage

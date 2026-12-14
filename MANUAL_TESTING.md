@@ -8,7 +8,7 @@ on your own machine.
 
 - **Last verified:** 2026-12-13
 - **Verified on:** Linux, Python 3.12, 3 installed GGUF models, NVIDIA Quadro T1000
-- **Test suite at the time of writing:** `382 passed`
+- **Test suite at the time of writing:** `412 passed`
 
 Legend:
 
@@ -1133,22 +1133,51 @@ snapshot writes. One-shot runs without a session are not persisted.
 
 ## 12. TUI ▶
 
-The TUI requires an interactive terminal.
+The TUI covers the CLI feature surface. It requires an interactive terminal.
 
 ```bash
 polymind tui
 ```
 
-Verify:
+Verify navigation and layout:
 
 | Key | Screen | Check |
 |-----|--------|-------|
-| `1` | Home | overview and quick actions |
-| `2` | Models | installed model list |
-| `3` | Config | configuration details |
-| `4` | Hardware | CPU/GPU/memory profile |
-| `5` | Runtime | runtime profiles |
+| `1` | Dashboard | status cards populate, quick actions switch screens |
+| `2` | Models | Installed/Search/Maintenance tabs render tables |
+| `3` | Hardware | profile lists CPU, memory, GPU, llama.cpp; validation log |
+| `4` | Runtime | Profiles/Optimize/Chat tabs; selects offer installed models |
+| `5` | Pipelines | Run/Status/Suggestions tabs render and refresh |
+| `6` | Confidence | Scores/Domains/Compute tabs; detail modal opens |
+| `7` | Library | Domains/Suites/Categories tables; CRUD forms open |
+| `8` | Config | Overview/Get & Set/Logging/Pipeline tabs render |
+| `9` | Skills | Tools/SKILL.md/MCP tables and status panel render |
+| `0` | Agent | chat input, options form, clear action |
+| `D` | Diagnostics | Doctor/Demo/Capability tabs render |
+| `C` | Console | `doctor` command returns CLI output |
+| `?` / `F1` | Help | command reference modal opens; `Esc` closes |
 | `q` | — | quits cleanly |
+
+Action checks:
+
+1. Models → Search: enter a query and confirm the results table fills.
+   Selecting a row and choosing Download opens the pre-filled form.
+2. Models → Delete selected: confirm the modal, then verify the row disappears.
+3. Hardware → Scan/Validate: confirm output appears in the validation log.
+4. Runtime → Show/Validate/Optimize: verify detail modal and log/status output.
+5. Pipelines → Configure roles + Run: role summary updates, results stream to
+   the log.
+6. Library: create a custom domain, then add a suite and question to it.
+7. Config → Get & Set: read `runtime.<id>.gpu_layers`, then set logging values.
+8. Skills: toggle a skill, inspect a SKILL.md package, and add/remove an MCP
+   server.
+9. Diagnostics → Doctor: at least one check result appears; demo seed creates
+   the five demo domains.
+10. Agent: send a prompt with a selected model and confirm tool/step metadata
+    appears. Tool calls are auto-approved in the TUI; use read-only mode when
+    testing untrusted prompts.
+11. Console: run `doctor` and `model list`; output appears in the log.
+12. Long operations (download, optimize, compute) should not freeze navigation.
 
 ---
 
@@ -1167,7 +1196,7 @@ make check
 Expected at the time of writing:
 
 ```text
-382 passed
+412 passed
 All checks passed!
 ```
 
