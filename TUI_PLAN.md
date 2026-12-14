@@ -170,3 +170,63 @@ wired to `CoreBackend`:
 Test coverage lives in `tests/test_tui.py`, including navigation, tabs, all
 representative button actions, modal return values, and `CoreBackend` CRUD
 against a temporary artifact directory.
+
+## 6. Rust frontend (implemented)
+
+A second frontend lives in `tui-rs/` and uses `ratatui` + `crossterm`. It is a
+thin client over the same `CoreBackend`, reached through the hidden
+`polymind tui-api serve` bridge, so Python remains the single source of truth
+for model, runtime, pipeline, confidence, library, config, skills, and agent
+behavior.
+
+### Architecture
+
+- `backend.rs`: executable discovery (`POLYMIND_BIN`, source-checkout `uv run`,
+  then `PATH`), one persistent child process, newline-delimited JSON batches,
+  request ids, restart-after-failure, and prompt shutdown.
+- `types.rs` / `state.rs`: wire types mirrored from `TuiBackend` dataclasses,
+  per-page data, tab selection, and table selection state.
+- `modal.rs`: reusable form, confirm, detail, and help modals with text,
+  choice, and boolean fields.
+- `app.rs` + `app/`: keyboard routing, page/tab navigation, refresh/action
+  dispatch, Rust-side form definitions, and response parsing.
+- `ui.rs` + `ui/pages.rs`: shell (sidebar, tabs, status bar), all 12 screens,
+  and modal rendering.
+- `tests.rs`: `TestBackend` rendering of every page/tab/modal plus navigation,
+  form submission, validation, confirmation, and agent-option tests.
+
+### Bridge protocol
+
+The Rust process starts one child:
+
+```text
+polymind tui-api serve
+```
+
+Requests are one JSON object per line. Single calls use
+`{"id": n, "method": "...", "args": {...}}`; screen refreshes use
+`{"id": n, "batch": [{"method": "...", "args": {}}, ...]}`. Responses preserve
+the id, report `ok`, and carry `result`/`results` or `error`/`kind`. Per-call
+stdout/stderr is captured as optional `output`/`stderr`. The bridge is hidden
+from `polymind --help`.
+
+### Parity
+
+The Rust UI implements the same 12 screens, tabs, and actions as the Textual
+UI, including model search/download/delete/scan/migrate, hardware scan/validate,
+runtime optimize/validate/chat, pipeline run/quick/roles/status/suggestions,
+confidence compute/reset/detail, domain/suite/question/category CRUD, config
+get/set/logging/pipeline values, skills test/install/toggle/MCP management,
+agent chat/options/sessions, diagnostics/demo/capability, and a console that can
+run any non-interactive CLI command. Long actions run on a Rust worker thread.
+
+### Verification
+
+```bash
+make tui-rs-check   # cargo fmt --check and clippy -D warnings
+make tui-rs-test    # Rust tests
+```
+
+Python bridge tests live in `tests/test_tui_api.py` and cover envelopes,
+batches, per-item errors, invalid arguments, JSON errors, stdout/stderr capture,
+and hidden-help behavior.

@@ -20,3 +20,6 @@ polymind/models/
 # Polymind local artifacts
 .polymind/
 test.log
+
+# Rust TUI build output
+tui-rs/target/

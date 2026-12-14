@@ -6,9 +6,9 @@ Use this guide to verify the CLI, hardware/runtime pipeline, model management,
 skills, MCP, agent tool calling, approvals, memory, sessions, and compaction
 on your own machine.
 
-- **Last verified:** 2026-12-13
+- **Last verified:** 2026-12-14
 - **Verified on:** Linux, Python 3.12, 3 installed GGUF models, NVIDIA Quadro T1000
-- **Test suite at the time of writing:** `412 passed`
+- **Test suite at the time of writing:** `421 passed` (Python) + 17 Rust tests
 
 Legend:
 
@@ -1179,6 +1179,40 @@ Action checks:
 11. Console: run `doctor` and `model list`; output appears in the log.
 12. Long operations (download, optimize, compute) should not freeze navigation.
 
+### Rust/ratatui frontend (optional) ▶
+
+The Rust frontend (`tui-rs/`) mirrors the Textual screens and uses the same
+`CoreBackend` through the hidden `tui-api` bridge. It requires a Rust toolchain.
+
+```bash
+# From the repository root; discovery prefers `uv run polymind`
+make tui-rs
+
+# Checks and tests
+make tui-rs-check
+make tui-rs-test
+
+# Explicit backend selection
+POLYMIND_BIN="uv run polymind" cargo run --manifest-path tui-rs/Cargo.toml
+```
+
+Verify:
+
+1. Chat/console scrolling: `C` → `i` → `model list`; output appears and
+   `↑`/`↓` scrolls it.
+2. Agent: `0` → `i` sends a prompt; `o` opens the 11-field options form and
+   saves model/tool mode/max steps/read-only/network/MCP/memory/session/
+   continue/verbose/working-directory values.
+3. Models: `2` → `s` searches Hugging Face; selecting a result and pressing
+   `w` opens a pre-filled download form.
+4. Library: `7` → `n` creates a domain; suites and question forms use the same
+   backend methods as the Textual TUI.
+5. Help: `?` lists every screen action; `Esc` closes it.
+6. Quit: `q` exits promptly, including while a long action is running; the
+   backend child process is terminated.
+7. Discovery: an installed `polymind` without `tui-api` is rejected, and the
+   launcher falls back to `uv run polymind` in a source checkout.
+
 ---
 
 ## 13. Automated verification
@@ -1232,7 +1266,10 @@ All checks passed!
 | Session save/resume/continue | ✅ | named session round-trip |
 | `--no-persist` | ✅ | no snapshot written |
 | Compaction and rolling summary | ✅ | `/compact` on a lowered threshold |
-| TUI | ▶ | interactive terminal required |
+| TUI (Textual) | ▶ | interactive terminal required |
+| TUI (Rust/ratatui) | ▶ | interactive terminal + Rust toolchain |
+| Rust fmt/clippy/tests | ✅ | `make tui-rs-check`, `make tui-rs-test` |
+| TUI JSON bridge tests | ✅ | envelopes, batches, errors, output capture |
 | Release workflow | ▶ | runs after merge to `main` |
 
 ---

@@ -17,6 +17,7 @@ from polymind.client.cli.commands import (
     skills,
     suite,
     tui,
+    tui_api,
 )
 
 app = typer.Typer(
@@ -50,6 +51,12 @@ app.add_typer(
 )
 app.add_typer(demo.app, name="demo", help="Demo preparation: seed custom domains and check status.")
 app.add_typer(skills.app, name="skills", help="Manage and use skills (tools) with local LLMs.")
+app.add_typer(
+    tui_api.app,
+    name="tui-api",
+    help="Internal JSON bridge for the Rust TUI.",
+    hidden=True,
+)
 app.command(
     "agent",
     help="Run a local model as an agent with tools, skills, and MCP.",

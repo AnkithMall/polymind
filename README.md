@@ -170,19 +170,28 @@ polymind skills agents
 polymind skills mcp add filesystem --command npx \
   --args '["-y", "@modelcontextprotocol/server-filesystem", "."]'
 
-# Launch TUI
+# Launch the Python/Textual TUI
 polymind tui
+
+# Launch the Rust/ratatui TUI (from the repository root)
+make tui-rs
 ```
 
 ### Make targets
 
 ```bash
-make tui              # Launch TUI
+make tui              # Launch the Python/Textual TUI
+make tui-rs           # Launch the Rust/ratatui TUI
+make tui-rs-build     # Build the Rust TUI release binary
+make tui-rs-check     # Run cargo fmt --check + clippy
+make tui-rs-test      # Run Rust tests
+make test-all         # Run Python and Rust tests
+make check-all        # Run Python and Rust checks
 make cli ARGS="..."   # Run CLI with arguments
 make cli-help         # Show CLI help
-make test             # Run tests
-make lint             # Lint code
-make format           # Format code
+make test             # Run Python tests
+make lint             # Lint Python code
+make format           # Format Python code
 make build            # Build distribution (sdist + wheel)
 ```
 
@@ -444,6 +453,33 @@ so the interface stays responsive.
 Global keys: `?`/`F1` for help, `q` to quit. Confirmation, form, detail, and
 approval dialogs are reused across screens.
 
+#### Rust frontend (ratatui)
+
+`tui-rs/` contains a second, native frontend built with `ratatui` and
+`crossterm`. It exposes the same 12 screens, tabs, forms, confirmations, detail
+views, help, and status bar. Rather than duplicating Polymind logic, it is a
+thin client over the existing `CoreBackend` through a hidden local JSON bridge
+(`polymind tui-api serve`). The bridge is not listed in the public CLI help.
+
+```bash
+# From the repository root (uses `uv run polymind` automatically)
+make tui-rs
+
+# Build a standalone binary
+make tui-rs-build
+./tui-rs/target/release/polymind-tui
+
+# Point the frontend at a specific installation or checkout
+POLYMIND_BIN="uv run polymind" ./tui-rs/target/release/polymind-tui
+POLYMIND_BIN=/usr/local/bin/polymind ./tui-rs/target/release/polymind-tui
+```
+
+The Rust worker keeps one backend child process alive and sends
+newline-delimited JSON batches, so startup happens once and long operations do
+not block rendering. See [`tui-rs/README.md`](tui-rs/README.md) for controls,
+architecture, and the protocol. Agent tool calls are auto-approved in both
+frontends; enable read-only mode in the Agent options to block writes.
+
 ---
 
 ## Architecture
@@ -463,6 +499,7 @@ polymind/
     client/
       cli/            # Typer CLI (16 subcommands) + shared agent runtime
       tui/            # Textual TUI (12 screens, async workers)
+  tui-rs/             # Rust/ratatui TUI (thin JSON-bridge frontend)
 ```
 
 ### Artifact storage
