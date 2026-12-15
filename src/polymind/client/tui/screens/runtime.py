@@ -1,198 +1,192 @@
+"""Runtime screen — profiles, optimization, and plain chat."""
+
 from __future__ import annotations
 
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical
-from textual.widget import Widget
-from textual.widgets import Button, DataTable, Input, Label, Static
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.widgets import (
+    Button,
+    DataTable,
+    Input,
+    RichLog,
+    Select,
+    Static,
+    Switch,
+    TabbedContent,
+    TabPane,
+)
+
+from polymind.client.tui.screens.base import Page
 
 
-class RuntimeScreen(Widget):
-    """Runtime management screen - run models and optimize settings."""
+class RuntimeScreen(Page):
+    """Manage optimized runtime profiles and run a quick chat."""
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self._models = None
-
-    def _get_models(self):
-        if self._models is None:
-            from polymind.core.model.registry import ModelRegistry
-
-            self._models = ModelRegistry().load()
-        return self._models
-
-    def invalidate_cache(self) -> None:
-        self._models = None
+    page_id = "runtime"
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Static("[b]Runtime Management[/b]", classes="title")
-            yield Static("")
-
-            with Horizontal(classes="button-row"):
-                yield Button("Refresh", id="btn-refresh", variant="default")
-                yield Button("Run Model", id="btn-run", variant="primary")
-                yield Button("Optimize", id="btn-optimize", variant="warning")
-                yield Button("Optimize All", id="btn-optimize-all", variant="default")
-
-            yield Static("")
-            yield Label("Installed models:")
-            yield DataTable(id="runtime-model-table")
-
-            yield Static("")
-
-            with Vertical(id="panel-run", classes="hidden"):
-                yield Static("Chat requires an interactive terminal.\nUse the CLI command below:")
-                yield Static(
-                    "  [cyan]uv run polymind runtime run -m <model_id>[/cyan]",
-                    id="run-command",
-                )
-
-            with Vertical(id="panel-optimize", classes="hidden"):
-                yield Label("Model ID to optimize:")
-                yield Input(placeholder="Enter model ID...", id="optimize-model-input")
-                yield Button("Run Optimization", id="btn-optimize-run", variant="warning")
-
-            yield Static("")
-            yield Static("", id="runtime-status")
+            yield Static("Runtime", classes="title")
+            yield Static(
+                "Benchmark, validate, and use per-model llama.cpp runtime profiles.",
+                classes="subtitle",
+            )
+            with TabbedContent():
+                with TabPane("Profiles", id="runtime-tab-profiles"):
+                    with Horizontal(classes="button-row"):
+                        yield Button("Refresh", id="runtime-refresh", variant="primary")
+                        yield Button("Show profile", id="runtime-show")
+                        yield Button("Validate", id="runtime-validate")
+                    yield DataTable(id="runtime-table")
+                    yield Static(
+                        "Profiles are written to .polymind/runtime.yaml. "
+                        "Stale profiles should be optimized again.",
+                        classes="hint",
+                    )
+                with TabPane("Optimize", id="runtime-tab-optimize"):
+                    with Horizontal(classes="form-row"):
+                        yield Select([], prompt="Model", id="runtime-model")
+                        yield Select(
+                            [
+                                ("default", "default"),
+                                ("decomposer", "decomposer"),
+                                ("generator", "generator"),
+                                ("regenerator", "regenerator"),
+                                ("judge", "judge"),
+                                ("interactive", "interactive"),
+                                ("long_context", "long_context"),
+                                ("all workloads", "all"),
+                            ],
+                            prompt="Workload",
+                            value="default",
+                            allow_blank=False,
+                            id="runtime-workload",
+                        )
+                        yield Switch(value=False, id="runtime-force")
+                        yield Static("Force re-benchmark", classes="inline-label")
+                    with Horizontal(classes="button-row"):
+                        yield Button("Optimize selected", id="runtime-optimize", variant="primary")
+                        yield Button("Optimize all", id="runtime-optimize-all")
+                    with VerticalScroll(classes="log-panel"):
+                        yield RichLog(id="runtime-log", markup=True, wrap=True)
+                with TabPane("Chat", id="runtime-tab-chat"):
+                    with Horizontal(classes="form-row"):
+                        yield Select([], prompt="Model", id="runtime-chat-model")
+                    with Horizontal(classes="form-row"):
+                        yield Input(placeholder="Ask the selected model…", id="runtime-prompt")
+                        yield Button("Send", id="runtime-send", variant="primary")
+                    with VerticalScroll(classes="log-panel"):
+                        yield RichLog(id="runtime-chat-log", markup=True, wrap=True)
 
     def on_mount(self) -> None:
-        self._load_models()
+        table = self.query_one("#runtime-table", DataTable)
+        table.add_columns(
+            "Model", "Filename", "Status", "Backend", "GPU layers", "Context", "Threads", "Speed"
+        )
+        table.cursor_type = "row"
+
+    def refresh_data(self) -> None:
+        rows = self.backend.runtime_profiles()
+        table = self.query_one("#runtime-table", DataTable)
+        table.clear()
+        options = []
+        for row in rows:
+            table.add_row(
+                row.model_id,
+                row.filename,
+                row.status,
+                row.backend,
+                row.gpu_layers,
+                row.context,
+                row.threads,
+                row.speed,
+                key=row.model_id,
+            )
+            options.append((f"{row.model_id}: {row.filename}", row.model_id))
+        self.query_one("#runtime-model", Select).set_options(options)
+        self.query_one("#runtime-chat-model", Select).set_options(options)
+        self.set_status("Runtime profiles refreshed")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        status = self.query_one("#runtime-status", Static)
-
         match event.button.id:
-            case "btn-refresh":
-                self.invalidate_cache()
-                self._load_models()
-                status.update("[green]Refreshed.[/green]")
-            case "btn-run":
-                self._show_panel("panel-run")
-            case "btn-optimize":
-                self._show_panel("panel-optimize")
-            case "btn-optimize-all":
-                self._show_panel(None)
-                self._action_optimize(status, all_models=True)
-            case "btn-optimize-run":
-                self._action_optimize(status, all_models=False)
+            case "runtime-refresh":
+                self.refresh_data()
+            case "runtime-show":
+                self._show()
+            case "runtime-validate":
+                self._validate()
+            case "runtime-optimize":
+                self._optimize(all_models=False)
+            case "runtime-optimize-all":
+                self._optimize(all_models=True)
+            case "runtime-send":
+                self._send()
 
-    def _show_panel(self, panel_id: str | None) -> None:
-        for pid in ("panel-run", "panel-optimize"):
-            panel = self.query_one(f"#{pid}")
-            if pid == panel_id:
-                panel.remove_class("hidden")
-            else:
-                panel.add_class("hidden")
-
-    def _load_models(self) -> None:
-        table = self.query_one("#runtime-model-table", DataTable)
-        try:
-            from pathlib import Path
-
-            from polymind.core.model.utils import format_size
-
-            models = self._get_models()
-            table.clear()
-
-            if not models:
-                table.add_columns("Info")
-                table.add_row("No models installed.")
-                return
-
-            table.add_columns("ID", "File", "Size", "Quant", "Status")
-            for m in models:
-                exists = Path(m.local_path).exists()
-                table.add_row(
-                    str(m.id),
-                    m.filename,
-                    format_size(m.size_bytes),
-                    m.quantization or "?",
-                    "ok" if exists else "missing",
-                )
-        except Exception as exc:
-            table.clear()
-            table.add_columns("Error")
-            table.add_row(str(exc))
-
-    def _action_optimize(self, status: Static, all_models: bool) -> None:
-        model_ref = self.query_one("#optimize-model-input", Input).value.strip()
-
-        if not all_models and not model_ref:
-            status.update("[red]Enter a model ID or use 'Optimize All'.[/red]")
+    def _show(self) -> None:
+        model_id = self.selected_key(self.query_one("#runtime-table", DataTable))
+        if model_id is None:
+            self.app.notify("Select a profile first.", severity="warning")
             return
-
-        status.update("Loading hardware...")
-        self.run_worker(lambda: self._do_optimize(status, model_ref, all_models), thread=True)
-
-    def _do_optimize(self, status: Static, model_ref: str, all_models: bool) -> None:
         try:
-            from pathlib import Path
-
-            from polymind.core.hardware.loader import load_hardware_profile
-            from polymind.core.paths import runtime_path
-            from polymind.core.runtime.artifact import write_runtime_config
-            from polymind.core.runtime.optimizer import optimize_config
-
-            hardware = load_hardware_profile()
-            models = self._get_models()
-
-            if not models:
-                self.app.call_from_thread(status.update, "[red]No models installed.[/red]")
-                return
-
-            if all_models:
-                selected = [m for m in models if Path(m.local_path).exists()]
-            else:
-                selected = [m for m in models if str(m.id) == model_ref]
-                if not selected:
-                    self.app.call_from_thread(status.update, f"[red]Not found: {model_ref}[/red]")
-                    return
-                selected = [m for m in selected if Path(m.local_path).exists()]
-
-            if not selected:
-                self.app.call_from_thread(status.update, "[red]No model files found.[/red]")
-                return
-
-            total = len(selected)
-            configs_written = 0
-
-            for i, model in enumerate(selected, 1):
-                model_path = Path(model.local_path)
-                idx = i
-
-                def on_progress(
-                    msg: str,
-                    current: int,
-                    t: int,
-                    name: str = model.filename,
-                    n: int = idx,
-                ) -> None:
-                    self.app.call_from_thread(
-                        status.update, f"[{n}/{total}] {name}: [{current}/{t}] {msg}"
-                    )
-
-                config, bench = optimize_config(
-                    model_id=str(model.id),
-                    model_size_bytes=model.size_bytes,
-                    model_path=model_path,
-                    hardware=hardware,
-                    on_progress=on_progress,
-                )
-
-                if bench:
-                    config.benchmark = {
-                        "generation_tps": round(bench.eval_tokens_per_sec_median, 1),
-                        "prompt_tps": round(bench.prompt_tokens_per_sec_median, 1),
-                        "runs": bench.run_count,
-                    }
-
-                write_runtime_config(config)
-                configs_written += 1
-
-            self.invalidate_cache()
-            self.app.call_from_thread(
-                status.update,
-                f"[green]Optimized {configs_written} model(s) -> {runtime_path()}[/green]",
+            self.show_detail(
+                f"Runtime profile · model {model_id}", self.backend.runtime_detail(model_id)
             )
         except Exception as exc:
-            self.app.call_from_thread(status.update, f"[red]Optimize failed: {exc}[/red]")
+            self.app.notify(str(exc), severity="error")
+
+    def _validate(self) -> None:
+        model_id = self.selected_key(self.query_one("#runtime-table", DataTable))
+        if model_id is None:
+            self.app.notify("Select a profile first.", severity="warning")
+            return
+
+        async def action() -> None:
+            await self.run_action(
+                "Validate runtime",
+                lambda: self.backend.validate_runtime(model_id),
+                self.query_one("#runtime-log", RichLog),
+            )
+
+        self.run_worker(action(), exclusive=True)
+
+    def _optimize(self, *, all_models: bool) -> None:
+        select = self.query_one("#runtime-model", Select)
+        model_id = "" if all_models else self.select_value(select)
+        if not all_models and not model_id:
+            self.app.notify("Select a model first.", severity="warning")
+            return
+        workload = self.select_value(self.query_one("#runtime-workload", Select)) or "default"
+        force = bool(self.query_one("#runtime-force", Switch).value)
+
+        async def action() -> None:
+            await self.run_action(
+                "Optimize runtime",
+                lambda: self.backend.optimize_runtime(model_id, all_models, workload, force),
+                self.query_one("#runtime-log", RichLog),
+                refresh=True,
+            )
+
+        self.run_worker(action(), exclusive=True)
+
+    def _send(self) -> None:
+        model_id = self.select_value(self.query_one("#runtime-chat-model", Select))
+        prompt = self.query_one("#runtime-prompt", Input).value.strip()
+        if not model_id:
+            self.app.notify("Select a model first.", severity="warning")
+            return
+        if not prompt:
+            self.app.notify("Enter a prompt.", severity="warning")
+            return
+        log = self.query_one("#runtime-chat-log", RichLog)
+        log.write(f"[bold cyan]you ›[/bold cyan] {prompt}")
+
+        async def action() -> None:
+            result = await self.run_action(
+                "Chat",
+                lambda: self.backend.chat(model_id, prompt),
+                log,
+            )
+            if result is not None:
+                self.query_one("#runtime-prompt", Input).value = ""
+
+        self.run_worker(action(), exclusive=True)

@@ -1,4 +1,4 @@
-"""TUI command — placeholder for future text user interface."""
+"""Launch the Polymind Text User Interface."""
 
 from __future__ import annotations
 
@@ -13,20 +13,22 @@ console = Console()
 def tui() -> None:
     """Launch the Polymind TUI (Text User Interface).
 
-    The TUI is not yet available in this release. Use the CLI
-    commands directly for all functionality.
+    The TUI covers the CLI feature surface: models, hardware, runtime,
+    pipelines, confidence, the domain/suite/category library, config,
+    skills, MCP servers, the agent, diagnostics, and a CLI console.
+
+    Examples:
+
+        polymind tui
     """
-    console.print("[yellow]The TUI is not yet available in this release.[/]")
-    console.print()
-    console.print("Use these CLI commands instead:")
-    console.print()
-    console.print("  polymind model list          — List installed models")
-    console.print("  polymind hardware scan       — Scan system hardware")
-    console.print("  polymind runtime optimize    — Optimize runtime settings")
-    console.print("  polymind confidence compute  — Evaluate model capabilities")
-    console.print("  polymind pipeline run        — Run multi-model pipeline")
-    console.print("  polymind category            — Manage scoring categories")
-    console.print("  polymind capability show     — View model capability profiles")
-    console.print("  polymind doctor              — System diagnostics")
-    console.print()
-    console.print("[dim]Run 'polymind <command> --help' for details on any command.[/]")
+    try:
+        from polymind.client.tui.app import PolymindApp
+    except ImportError as exc:  # pragma: no cover - depends on optional install
+        console.print(f"[red]The TUI requires Textual: {exc}[/]")
+        raise typer.Exit(code=1) from exc
+
+    try:
+        PolymindApp().run()
+    except KeyboardInterrupt:  # pragma: no cover - terminal interaction
+        console.print()
+        console.print("[dim]TUI closed.[/dim]")

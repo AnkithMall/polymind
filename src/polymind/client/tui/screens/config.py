@@ -1,316 +1,151 @@
+"""Configuration screen — overview, get/set, logging, and pipeline settings."""
+
 from __future__ import annotations
 
-import os
-
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical
-from textual.widget import Widget
-from textual.widgets import Button, Input, Label, Select, Static
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.widgets import Button, Input, Static, TabbedContent, TabPane
 
-from polymind.core.paths import (
-    ARTIFACT_DIR_ENV,
-    MODEL_DIR_ENV,
-    artifact_dir,
-    hardware_path,
-    model_dir,
-    registry_path,
-    runtime_path,
-)
+from polymind.client.tui.screens.base import Page
+
+LOGGING_KEYS = [
+    ("enabled", "enabled"),
+    ("max_bytes", "max_bytes"),
+    ("backup_count", "backup_count"),
+    ("max_age_days", "max_age_days"),
+    ("max_total_files", "max_total_files"),
+    ("max_total_size_mb", "max_total_size_mb"),
+]
+PIPELINE_KEYS = [
+    ("max_concurrent", "max_concurrent"),
+    ("timeout_seconds", "timeout_seconds"),
+    ("max_retries", "max_retries"),
+    ("min_task_score", "min_task_score"),
+]
 
 
-class ConfigScreen(Widget):
-    """Configuration management screen - show, get, set, edit."""
+class ConfigScreen(Page):
+    """View and edit Polymind configuration."""
+
+    page_id = "config"
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Static("[b]Configuration[/b]", classes="title")
-            yield Static("")
+            yield Static("Configuration", classes="title")
+            yield Static(
+                "Paths, environment variables, runtime values, and execution settings.",
+                classes="subtitle",
+            )
+            with TabbedContent():
+                with TabPane("Overview", id="config-tab-overview"):
+                    with Horizontal(classes="button-row"):
+                        yield Button("Refresh", id="config-refresh", variant="primary")
+                    with VerticalScroll(classes="detail-panel"):
+                        yield Static("Loading configuration…", id="config-overview")
+                with TabPane("Get & Set", id="config-tab-get-set"):
+                    with Horizontal(classes="form-row"):
+                        yield Input(
+                            placeholder="runtime.1.gpu_layers or POLYMIND_MODEL_DIR",
+                            id="config-key",
+                        )
+                        yield Button("Get", id="config-get")
+                    yield Static("", id="config-get-output", classes="output-panel")
+                    with Horizontal(classes="form-row"):
+                        yield Input(placeholder="Key", id="config-set-key")
+                        yield Input(placeholder="Value", id="config-set-value")
+                        yield Button("Set", id="config-set", variant="primary")
+                    yield Static("", id="config-set-output", classes="output-panel")
+                with TabPane("Logging", id="config-tab-logging"):
+                    with Horizontal(classes="button-row"):
+                        yield Button("Refresh", id="config-logging-refresh", variant="primary")
+                        yield Button("Set value", id="config-logging-set")
+                    with VerticalScroll(classes="detail-panel"):
+                        yield Static("Loading logging configuration…", id="config-logging")
+                with TabPane("Pipeline", id="config-tab-pipeline"):
+                    with Horizontal(classes="button-row"):
+                        yield Button("Refresh", id="config-pipeline-refresh", variant="primary")
+                        yield Button("Set value", id="config-pipeline-set")
+                    with VerticalScroll(classes="detail-panel"):
+                        yield Static("Loading pipeline configuration…", id="config-pipeline")
 
-            with Horizontal(classes="button-row"):
-                yield Button("Show All", id="btn-show", variant="primary")
-                yield Button("Get Value", id="btn-get", variant="default")
-                yield Button("Set Value", id="btn-set", variant="default")
-                yield Button("Edit File", id="btn-edit", variant="warning")
-
-            yield Static("")
-
-            # Action-specific panels
-            with Vertical(id="panel-get"):
-                yield Label("Key:")
-                yield Input(
-                    placeholder="e.g. runtime.2.gpu_layers or POLYMIND_ARTIFACT_DIR",
-                    id="config-key",
-                )
-                yield Button("Get", id="btn-get-run", variant="primary")
-
-            with Vertical(id="panel-set", classes="hidden"):
-                yield Label("Key:")
-                yield Input(
-                    placeholder="e.g. runtime.2.gpu_layers",
-                    id="config-set-key",
-                )
-                yield Label("Value:")
-                yield Input(placeholder="Value to set...", id="config-set-value")
-                yield Button("Set", id="btn-set-run", variant="warning")
-
-            with Vertical(id="panel-edit", classes="hidden"):
-                yield Label("Config file to edit:")
-                yield Select(
-                    [
-                        ("runtime", "runtime"),
-                        ("hardware", "hardware"),
-                        ("registry", "registry"),
-                    ],
-                    id="edit-file-select",
-                    value="runtime",
-                )
-                yield Static(
-                    "[dim]Opens the file in $EDITOR. Press any key to continue after editing.[/dim]"
-                )
-                yield Button("Open in Editor", id="btn-edit-run", variant="warning")
-
-            yield Static("")
-            yield Static("", id="config-output")
+    def refresh_data(self) -> None:
+        try:
+            self.query_one("#config-overview", Static).update(self.backend.config_overview())
+            self.query_one("#config-logging", Static).update(self.backend.logging_summary())
+            self.query_one("#config-pipeline", Static).update(self.backend.pipeline_summary())
+            self.set_status("Configuration refreshed")
+        except Exception as exc:
+            self.query_one("#config-overview", Static).update(
+                f"[yellow]Configuration unavailable:[/yellow] {exc}"
+            )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        output = self.query_one("#config-output", Static)
-
         match event.button.id:
-            case "btn-show":
-                self._show_panel(None)
-                self._action_show(output)
-            case "btn-get":
-                self._show_panel("panel-get")
-            case "btn-set":
-                self._show_panel("panel-set")
-            case "btn-edit":
-                self._show_panel("panel-edit")
-            case "btn-get-run":
-                self._action_get(output)
-            case "btn-set-run":
-                self._action_set(output)
-            case "btn-edit-run":
-                self._action_edit(output)
+            case "config-refresh" | "config-logging-refresh" | "config-pipeline-refresh":
+                self.refresh_data()
+            case "config-get":
+                self._get()
+            case "config-set":
+                self._set()
+            case "config-logging-set":
+                self._set_section("logging", LOGGING_KEYS)
+            case "config-pipeline-set":
+                self._set_section("pipeline", PIPELINE_KEYS)
 
-    def _show_panel(self, panel_id: str | None) -> None:
-        for pid in ("panel-get", "panel-set", "panel-edit"):
-            panel = self.query_one(f"#{pid}")
-            if pid == panel_id:
-                panel.remove_class("hidden")
-            else:
-                panel.add_class("hidden")
-
-    def _action_show(self, output: Static) -> None:
-        lines: list[str] = []
-        lines.append("[b]Polymind Configuration[/b]")
-        lines.append("=" * 50)
-        lines.append("")
-
-        # Environment Variables
-        lines.append("[b]Environment Variables[/b]")
-        env_vars = {
-            ARTIFACT_DIR_ENV: os.environ.get(ARTIFACT_DIR_ENV),
-            MODEL_DIR_ENV: os.environ.get(MODEL_DIR_ENV),
-            "HF_TOKEN": os.environ.get("HF_TOKEN"),
-        }
-        for var, value in env_vars.items():
-            lines.append(f"  {var} = {value or '(not set)'}")
-        lines.append("")
-
-        # Resolved Paths
-        lines.append("[b]Resolved Paths[/b]")
-        paths = {
-            "Artifact Directory": artifact_dir(),
-            "Model Directory": model_dir(),
-            "Hardware Profile": hardware_path(),
-            "Runtime Config": runtime_path(),
-            "Model Registry": registry_path(),
-        }
-        for name, path in paths.items():
-            exists = path.exists()
-            status = "[green]OK[/green]" if exists else "[red]MISSING[/red]"
-            ptype = "dir" if path.is_dir() else ("file" if path.is_file() else "missing")
-            lines.append(f"  {status} {name}: {path} ({ptype})")
-        lines.append("")
-
-        # Runtime Configs
-        lines.append("[b]Runtime Configs[/b]")
-        if runtime_path().exists():
-            import yaml
-
-            with runtime_path().open("r", encoding="utf-8") as f:
-                data = yaml.safe_load(f) or {}
-            models = data.get("models", {})
-            if models:
-                for model_id, cfg in models.items():
-                    lines.append(f"  Model {model_id}:")
-                    lines.append(f"    gpu_layers:  {cfg.get('gpu_layers', -1)}")
-                    lines.append(f"    threads:     {cfg.get('threads', 4)}")
-                    lines.append(f"    context:     {cfg.get('context_size', 4096)}")
-                    lines.append(f"    batch:       {cfg.get('batch_size', 512)}")
-                    benchmark = cfg.get("benchmark", {})
-                    if benchmark:
-                        gen_tps = benchmark.get("generation_tps")
-                        if gen_tps:
-                            lines.append(f"    benchmark:   {gen_tps} tok/s")
-            else:
-                lines.append("  No model configs")
-        else:
-            lines.append("  No runtime config file")
-        lines.append("")
-
-        # Artifact Files
-        lines.append("[b]Artifact Files[/b]")
-        for name, path in [
-            ("hardware.yaml", hardware_path()),
-            ("runtime.yaml", runtime_path()),
-            ("registry.yaml", registry_path()),
-        ]:
-            if path.exists():
-                size = path.stat().st_size
-                lines.append(f"  [green]OK[/green] {name}: {size:,} bytes")
-            else:
-                lines.append(f"  [red]MISSING[/red] {name}")
-        lines.append("")
-
-        # Summary
-        lines.append("[b]Summary[/b]")
-        issues = []
-        if not hardware_path().exists():
-            issues.append("Hardware profile not created (run: polymind hardware scan)")
-        if not registry_path().exists():
-            issues.append("Model registry not created (run: polymind model scan)")
-        if not model_dir().exists():
-            issues.append("Models directory does not exist")
-
-        if issues:
-            for issue in issues:
-                lines.append(f"  [yellow]![/yellow] {issue}")
-        else:
-            lines.append("  [green]All configurations look good[/green]")
-
-        output.update("\n".join(lines))
-
-    def _action_get(self, output: Static) -> None:
+    def _get(self) -> None:
         key = self.query_one("#config-key", Input).value.strip()
         if not key:
-            output.update("[red]Please enter a key.[/red]")
+            self.app.notify("Enter a configuration key.", severity="warning")
             return
+        output = self.query_one("#config-get-output", Static)
+        try:
+            output.update(self.backend.config_get(key))
+        except Exception as exc:
+            output.update(f"[red]{exc}[/red]")
 
-        # Environment variables
-        if key.startswith("POLYMIND_") or key == "HF_TOKEN":
-            value = os.environ.get(key)
-            output.update(f"{key} = {value or '(not set)'}")
-            return
-
-        # Runtime config
-        if key.startswith("runtime."):
-            parts = key.split(".")
-            if len(parts) == 3:
-                _, model_id, field = parts
-                try:
-                    from polymind.core.runtime.artifact import load_runtime_config
-
-                    config = load_runtime_config(model_id)
-                    if config is None:
-                        output.update(f"[red]No config for model {model_id}[/red]")
-                        return
-                    value = getattr(config, field, None)
-                    if value is None:
-                        output.update(f"[red]Unknown field: {field}[/red]")
-                        return
-                    output.update(f"{key} = {value}")
-                except Exception as exc:
-                    output.update(f"[red]Error: {exc}[/red]")
-                return
-
-        output.update(
-            f"[red]Unknown config key: {key}[/red]\n\n"
-            "Available keys:\n"
-            "  Environment: POLYMIND_ARTIFACT_DIR, POLYMIND_MODEL_DIR, HF_TOKEN\n"
-            "  Runtime: runtime.<model_id>.gpu_layers|threads|context_size|batch_size"
-        )
-
-    def _action_set(self, output: Static) -> None:
+    def _set(self) -> None:
         key = self.query_one("#config-set-key", Input).value.strip()
         value = self.query_one("#config-set-value", Input).value.strip()
-
         if not key or not value:
-            output.update("[red]Please enter both key and value.[/red]")
+            self.app.notify("Enter both a key and a value.", severity="warning")
             return
+        output = self.query_one("#config-set-output", Static)
 
-        # Environment variables - print instruction
-        if key.startswith("POLYMIND_") or key == "HF_TOKEN":
-            shell = os.environ.get("SHELL", "/bin/bash")
-            rc = (
-                "~/.zshrc"
-                if "zsh" in shell
-                else ("~/.config/fish/config.fish" if "fish" in shell else "~/.bashrc")
+        async def action() -> None:
+            await self.run_action(
+                "Set configuration",
+                lambda: self.backend.config_set(key, value),
+                output,
             )
-            output.update(
-                f"Add to {rc}:\n  export {key}={value}\n\nOr run:\n  {key}={value} polymind <command>"
+
+        self.run_worker(action(), exclusive=True)
+
+    def _set_section(self, section: str, keys: list[tuple[str, str]]) -> None:
+        async def submit(values: dict[str, object]) -> None:
+            key = str(values["key"])
+            value = str(values["value"])
+            function = (
+                (lambda: self.backend.logging_set(key, value))
+                if section == "logging"
+                else (lambda: self.backend.pipeline_set(key, value))
             )
-            return
+            await self.run_action(
+                f"Set {section} setting",
+                function,
+                refresh=True,
+            )
 
-        # Runtime config
-        if key.startswith("runtime."):
-            parts = key.split(".")
-            if len(parts) != 3:
-                output.update("[red]Invalid format. Use: runtime.<model_id>.<field>[/red]")
-                return
-
-            _, model_id, field = parts
-            valid_fields = {"gpu_layers", "threads", "context_size", "batch_size"}
-            if field not in valid_fields:
-                output.update(
-                    f"[red]Unknown field: {field}. Valid: {', '.join(sorted(valid_fields))}[/red]"
-                )
-                return
-
-            try:
-                int_value = int(value)
-            except ValueError:
-                output.update(f"[red]Value must be an integer, got: {value}[/red]")
-                return
-
-            try:
-                from polymind.core.runtime.artifact import load_runtime_config, write_runtime_config
-                from polymind.core.runtime.types import RuntimeConfig
-
-                config = load_runtime_config(model_id)
-                if config is None:
-                    config = RuntimeConfig(model_id=model_id)
-                setattr(config, field, int_value)
-                write_runtime_config(config)
-                output.update(f"[green]Set runtime.{model_id}.{field} = {int_value}[/green]")
-            except Exception as exc:
-                output.update(f"[red]Error: {exc}[/red]")
-            return
-
-        output.update(f"[red]Unknown config key: {key}[/red]")
-
-    def _action_edit(self, output: Static) -> None:
-        file_choice = self.query_one("#edit-file-select", Select).value
-
-        file_map = {
-            "runtime": runtime_path(),
-            "hardware": hardware_path(),
-            "registry": registry_path(),
-        }
-
-        path = file_map.get(file_choice)
-        if path is None:
-            output.update(f"[red]Unknown file: {file_choice}[/red]")
-            return
-
-        if not path.exists():
-            output.update(f"[red]File does not exist: {path}[/red]")
-            return
-
-        editor = os.environ.get("EDITOR", os.environ.get("VISUAL", "vi"))
-        output.update(
-            f"[yellow]Cannot open editor from within TUI.[/yellow]\n\n"
-            f"Run this command in a separate terminal:\n\n"
-            f"  {editor} {path}\n\n"
-            f"Or use the CLI:\n  polymind config edit -f {file_choice}"
+        self.form_action(
+            f"Set {section} value",
+            [
+                {
+                    "key": "key",
+                    "label": "Setting",
+                    "type": "select",
+                    "options": keys,
+                    "value": keys[0][1],
+                },
+                {"key": "value", "label": "New value", "value": ""},
+            ],
+            submit,
         )

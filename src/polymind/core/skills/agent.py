@@ -572,12 +572,20 @@ class AgentLoop:
 
         permission = approval_permissions[0]
         try:
-            approved = bool(callback(name, permission.value, args))
+            approved = callback(name, permission.value, args)
         except Exception:
             approved = False
+        if isinstance(approved, str):
+            answer = approved.strip().lower()
+            if answer in ("a", "always"):
+                self._session_approvals.add(name)
+                approved = True
+            else:
+                approved = answer in ("y", "yes", "once", "allow")
         if not approved:
             return SkillResult(success=False, error=f"User denied {permission.value} access")
-        self._session_approvals.add(name)
+        # A one-off "yes" must not silently approve every later call; callbacks
+        # that support "always" handle their own session state.
         return None
 
     def _validate_arguments(

@@ -13,6 +13,8 @@ Covers:
   - Decomposer dynamic domains
 """
 
+from unittest.mock import patch
+
 import yaml
 from typer.testing import CliRunner
 
@@ -820,18 +822,23 @@ class TestDecomposerDynamicDomains:
 
 
 class TestTuiCommand:
-    """Tests for TUI stub command."""
+    """Tests for the TUI launch command."""
 
-    def test_tui_shows_unavailable(self, tmp_polymind, env_override):
-        """tui should show unavailable message."""
-        result = runner.invoke(app, ["tui"])
+    def test_tui_launches_app(self, tmp_polymind, env_override):
+        """tui should construct and run the Textual application."""
+        with patch("polymind.client.tui.app.PolymindApp.run") as run:
+            result = runner.invoke(app, ["tui"])
         assert result.exit_code == 0
-        assert "not yet available" in result.output.lower()
+        run.assert_called_once()
 
-    def test_tui_shows_alternatives(self, tmp_polymind, env_override):
-        """tui should suggest CLI alternatives."""
-        result = runner.invoke(app, ["tui"])
-        assert "polymind" in result.output.lower()
+    def test_tui_help_describes_features(self, tmp_polymind, env_override):
+        """tui --help should describe the screens it covers."""
+        result = runner.invoke(app, ["tui", "--help"])
+        assert result.exit_code == 0
+        output = result.output.lower()
+        assert "terminal ui" in output
+        assert "models" in output
+        assert "skills" in output
 
 
 # ═══════════════════════════════════════════════════════════════

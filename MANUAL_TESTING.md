@@ -6,9 +6,9 @@ Use this guide to verify the CLI, hardware/runtime pipeline, model management,
 skills, MCP, agent tool calling, approvals, memory, sessions, and compaction
 on your own machine.
 
-- **Last verified:** 2026-12-13
+- **Last verified:** 2026-12-14
 - **Verified on:** Linux, Python 3.12, 3 installed GGUF models, NVIDIA Quadro T1000
-- **Test suite at the time of writing:** `382 passed`
+- **Test suite at the time of writing:** `421 passed` (Python) + 17 Rust tests
 
 Legend:
 
@@ -1133,22 +1133,105 @@ snapshot writes. One-shot runs without a session are not persisted.
 
 ## 12. TUI ▶
 
-The TUI requires an interactive terminal.
+The TUI covers the CLI feature surface. It requires an interactive terminal.
 
 ```bash
+# Python/Textual frontend (included in the base install)
+pip install -U polymind-ai
 polymind tui
+
+# Rust/ratatui frontend
+curl -fsSL https://raw.githubusercontent.com/AnkithMall/polymind/main/tui-rs/install.sh | sh
+polymind-tui
+```
+
+Verify navigation and layout:
+
+| Key | Screen | Check |
+|-----|--------|-------|
+| `1` | Dashboard | status cards populate, quick actions switch screens |
+| `2` | Models | Installed/Search/Maintenance tabs render tables |
+| `3` | Hardware | profile lists CPU, memory, GPU, llama.cpp; validation log |
+| `4` | Runtime | Profiles/Optimize/Chat tabs; selects offer installed models |
+| `5` | Pipelines | Run/Status/Suggestions tabs render and refresh |
+| `6` | Confidence | Scores/Domains/Compute tabs; detail modal opens |
+| `7` | Library | Domains/Suites/Categories tables; CRUD forms open |
+| `8` | Config | Overview/Get & Set/Logging/Pipeline tabs render |
+| `9` | Skills | Tools/SKILL.md/MCP tables and status panel render |
+| `0` | Agent | chat input, options form, clear action |
+| `D` | Diagnostics | Doctor/Demo/Capability tabs render |
+| `C` | Console | `doctor` command returns CLI output |
+| `?` / `F1` | Help | command reference modal opens; `Esc` closes |
+| `q` | — | quits cleanly |
+
+Action checks:
+
+1. Models → Search: enter a query and confirm the results table fills.
+   Selecting a row and choosing Download opens the pre-filled form.
+2. Models → Delete selected: confirm the modal, then verify the row disappears.
+3. Hardware → Scan/Validate: confirm output appears in the validation log.
+4. Runtime → Show/Validate/Optimize: verify detail modal and log/status output.
+5. Pipelines → Configure roles + Run: role summary updates, results stream to
+   the log.
+6. Library: create a custom domain, then add a suite and question to it.
+7. Config → Get & Set: read `runtime.<id>.gpu_layers`, then set logging values.
+8. Skills: toggle a skill, inspect a SKILL.md package, and add/remove an MCP
+   server.
+9. Diagnostics → Doctor: at least one check result appears; demo seed creates
+   the five demo domains.
+10. Agent: send a prompt with a selected model and confirm tool/step metadata
+    appears. When the model requests a sensitive tool (shell, Python, network)
+    or a write outside the working directory, an approval modal shows the tool,
+    permission, and arguments. Verify Allow once, Always allow, and Deny.
+    In-workspace writes proceed without a prompt; read-only mode blocks them.
+11. Console: run `doctor` and `model list`; output appears in the log.
+12. Long operations (download, optimize, compute) should not freeze navigation.
+
+### Rust/ratatui frontend (optional) ▶
+
+The Rust frontend (`tui-rs/`) mirrors the Textual screens and uses the same
+`CoreBackend` through the hidden `tui-api` bridge. Install the command without a
+Rust toolchain, or build from a checkout.
+
+```bash
+# Install or upgrade the release binary
+curl -fsSL https://raw.githubusercontent.com/AnkithMall/polymind/main/tui-rs/install.sh | sh
+polymind-tui
+
+# Uninstall
+curl -fsSL https://raw.githubusercontent.com/AnkithMall/polymind/main/tui-rs/install.sh | sh -s -- uninstall
+
+# Development from the repository root; discovery prefers `uv run polymind`
+make tui-rs
+
+# Checks and tests
+make tui-rs-check
+make tui-rs-test
+
+# Explicit backend selection
+POLYMIND_BIN="uv run polymind" cargo run --manifest-path tui-rs/Cargo.toml
 ```
 
 Verify:
 
-| Key | Screen | Check |
-|-----|--------|-------|
-| `1` | Home | overview and quick actions |
-| `2` | Models | installed model list |
-| `3` | Config | configuration details |
-| `4` | Hardware | CPU/GPU/memory profile |
-| `5` | Runtime | runtime profiles |
-| `q` | — | quits cleanly |
+1. Chat/console scrolling: `C` → `i` → `model list`; output appears and
+   `↑`/`↓` scrolls it.
+2. Agent: `0` → `i` sends a prompt; `o` opens the 11-field options form and
+   saves model/tool mode/max steps/read-only/network/MCP/memory/session/
+   continue/verbose/working-directory values.
+3. Approvals: trigger a shell or Python tool call from Agent. The modal shows
+   the tool, permission, and JSON arguments; `y` allows once, `a` allows for the
+   session, and `n` denies. In-workspace writes run without a modal; writes
+   outside the working directory prompt.
+4. Models: `2` → `s` searches Hugging Face; selecting a result and pressing
+   `w` opens a pre-filled download form.
+5. Library: `7` → `n` creates a domain; suites and question forms use the same
+   backend methods as the Textual TUI.
+6. Help: `?` lists every screen action; `Esc` closes it.
+7. Quit: `q` exits promptly, including while a long action is running; the
+   backend child process is terminated.
+8. Discovery: an installed `polymind` without `tui-api` is rejected, and the
+   launcher falls back to `uv run polymind` in a source checkout.
 
 ---
 
@@ -1167,7 +1250,7 @@ make check
 Expected at the time of writing:
 
 ```text
-382 passed
+412 passed
 All checks passed!
 ```
 
@@ -1203,7 +1286,10 @@ All checks passed!
 | Session save/resume/continue | ✅ | named session round-trip |
 | `--no-persist` | ✅ | no snapshot written |
 | Compaction and rolling summary | ✅ | `/compact` on a lowered threshold |
-| TUI | ▶ | interactive terminal required |
+| TUI (Textual) | ▶ | interactive terminal required |
+| TUI (Rust/ratatui) | ▶ | interactive terminal + Rust toolchain |
+| Rust fmt/clippy/tests | ✅ | `make tui-rs-check`, `make tui-rs-test` |
+| TUI JSON bridge tests | ✅ | envelopes, batches, errors, output capture |
 | Release workflow | ▶ | runs after merge to `main` |
 
 ---
