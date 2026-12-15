@@ -590,3 +590,77 @@ mod tests {
         process.kill();
     }
 }
+
+#[cfg(all(test, unix))]
+mod performance {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn round_trip(handle: &mut BackendHandle, id: u64, calls: &[Call]) -> Duration {
+        let started = Instant::now();
+        handle.request(id, calls.to_vec()).expect("send request");
+        let deadline = started + Duration::from_secs(30);
+        loop {
+            if let Some(event) = handle.try_recv() {
+                if event.id == id {
+                    assert!(event.error.is_none(), "{:?}", event.error);
+                    return started.elapsed();
+                }
+            }
+            assert!(Instant::now() < deadline, "backend response timed out");
+            std::hint::spin_loop();
+        }
+    }
+
+    fn report(name: &str, mut values: Vec<Duration>) {
+        values.sort();
+        let us = |value: Duration| value.as_secs_f64() * 1e6;
+        let total: f64 = values.iter().copied().map(us).sum();
+        let p50 = us(values[values.len() / 2]);
+        let p95 = us(values[values.len() * 95 / 100 - 1]);
+        println!(
+            "{name}: n={} mean_us={:.1} p50_us={p50:.1} p95_us={p95:.1} min_us={:.1} max_us={:.1}",
+            values.len(),
+            total / values.len() as f64,
+            us(values[0]),
+            us(*values.last().expect("values"))
+        );
+    }
+
+    #[test]
+    #[ignore = "manual performance benchmark"]
+    fn bench_bridge_latency() {
+        let mut handle = BackendHandle::spawn().expect("spawn backend");
+        let summary = [Call::empty("summary")];
+        let doctor = [Call::empty("doctor")];
+        let list_models = [Call::empty("list_models")];
+        let dashboard = [
+            Call::empty("summary"),
+            Call::empty("doctor"),
+            Call::empty("list_models"),
+        ];
+
+        let cold = round_trip(&mut handle, 1, &dashboard);
+        println!(
+            "rust bridge cold dashboard: {:.1} ms",
+            cold.as_secs_f64() * 1000.0
+        );
+
+        for id in 2..22 {
+            round_trip(&mut handle, id, &dashboard);
+        }
+
+        for (name, calls, count) in [
+            ("rust bridge summary", &summary[..], 500),
+            ("rust bridge doctor", &doctor[..], 500),
+            ("rust bridge list_models", &list_models[..], 500),
+            ("rust bridge dashboard batch", &dashboard[..], 500),
+        ] {
+            let mut values = Vec::with_capacity(count);
+            for index in 0..count {
+                values.push(round_trip(&mut handle, 1000 + index as u64, calls));
+            }
+            report(name, values);
+        }
+    }
+}

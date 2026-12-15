@@ -443,7 +443,9 @@ Polymind ships two full-screen frontends over the same backend and feature set:
 | Rust/ratatui | `polymind-tui` | One-line installer (prebuilt binary or source fallback) |
 
 Both cover the same CLI surface, run long operations off the UI thread, and
-share the core approval and sandbox behavior.
+share the core approval and sandbox behavior. See
+[`TUI_BENCHMARKS.md`](TUI_BENCHMARKS.md) for measured startup, rendering,
+memory, backend-IPC, and responsiveness numbers.
 
 #### Python/Textual install
 

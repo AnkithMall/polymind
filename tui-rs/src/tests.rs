@@ -225,3 +225,76 @@ fn agent_options_form_updates_local_options() {
     assert!(app.data.agent.options.read_only);
     assert!(app.status.contains("Agent options updated"));
 }
+
+fn wait_for_backend(app: &mut App) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        app.poll_backend();
+        if !app.busy {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "backend response timed out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[test]
+#[ignore = "manual performance benchmark"]
+fn bench_render_throughput() {
+    use std::time::Instant;
+
+    let backend = BackendHandle::spawn().expect("spawn backend");
+    let mut app = App::new(backend);
+    wait_for_backend(&mut app);
+    for page in Page::ALL {
+        if page != Page::Agent && page != Page::Console {
+            app.page = page;
+            app.refresh(page);
+            wait_for_backend(&mut app);
+        }
+    }
+    app.page = Page::Dashboard;
+
+    let backend = TestBackend::new(160, 45);
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    for _ in 0..200 {
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .expect("warmup draw");
+    }
+
+    let same_frames = 5_000;
+    let start = Instant::now();
+    for _ in 0..same_frames {
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .expect("same page draw");
+    }
+    let same_elapsed = start.elapsed();
+
+    let changed_frames = 3_000;
+    let start = Instant::now();
+    for index in 0..changed_frames {
+        app.page = Page::ALL[index % Page::ALL.len()];
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .expect("changed page draw");
+    }
+    let changed_elapsed = start.elapsed();
+
+    println!(
+        "RUST_RENDER same_page n={same_frames} total_ms={:.1} us_per_frame={:.1} fps={:.0}",
+        same_elapsed.as_secs_f64() * 1000.0,
+        same_elapsed.as_secs_f64() * 1e6 / same_frames as f64,
+        same_frames as f64 / same_elapsed.as_secs_f64()
+    );
+    println!(
+        "RUST_RENDER changed_page n={changed_frames} total_ms={:.1} us_per_frame={:.1} fps={:.0}",
+        changed_elapsed.as_secs_f64() * 1000.0,
+        changed_elapsed.as_secs_f64() * 1e6 / changed_frames as f64,
+        changed_frames as f64 / changed_elapsed.as_secs_f64()
+    );
+}
